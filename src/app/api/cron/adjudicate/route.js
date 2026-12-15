@@ -27,28 +27,36 @@ async function handleAdjudication(request) {
   }
 
   let weeksToAdjudicate = [];
+  let hofWeeksToSync = [];
   if (requestedWeek) {
-    weeksToAdjudicate = [Number(requestedWeek)];
+    const rw = Number(requestedWeek);
+    if (rw <= 14) weeksToAdjudicate = [rw];
+    if (rw >= 1 && rw <= 17) hofWeeksToSync = [rw];
   } else {
     const state = await getNflState().catch(() => ({ week: 1 }));
     const currentWeek = state.week || 1;
+    const isRegularSeasonType = (state.season_type || 'regular') === 'regular';
+    const effectiveWeek = isRegularSeasonType ? Math.min(17, currentWeek) : 17;
 
-    // Check all uncompleted weeks up to current week from Supabase
+    // Check all uncompleted weekly contests (Weeks 1-14 only!)
     const { data: dbContests } = await supabase
       .from('weekly_contests')
       .select('week_number, status')
-      .lte('week_number', currentWeek)
+      .lte('week_number', Math.min(14, effectiveWeek))
       .neq('status', 'completed')
       .order('week_number', { ascending: true });
 
     if (dbContests && dbContests.length > 0) {
-      weeksToAdjudicate = dbContests.map((c) => c.week_number);
-    } else {
-      // Fallback: check previous week and current week
-      if (currentWeek > 1) {
-        weeksToAdjudicate.push(currentWeek - 1);
-      }
-      weeksToAdjudicate.push(currentWeek);
+      weeksToAdjudicate = dbContests.map((c) => c.week_number).filter((w) => w >= 1 && w <= 14);
+    } else if (effectiveWeek <= 14) {
+      if (effectiveWeek > 1) weeksToAdjudicate.push(effectiveWeek - 1);
+      weeksToAdjudicate.push(effectiveWeek);
+    }
+
+    // Also sync completed Playoff weeks (15-17) to Hall of Fame without crashing weekly_contests
+    if (effectiveWeek >= 15) {
+      if (effectiveWeek > 15) hofWeeksToSync.push(effectiveWeek - 1);
+      if (effectiveWeek <= 17) hofWeeksToSync.push(effectiveWeek);
     }
   }
 
@@ -70,6 +78,27 @@ async function handleAdjudication(request) {
       results.push({
         week: w,
         adjudication: result,
+        hofSync: hofSyncResult,
+      });
+    }
+
+    // Playoff HOF Sync (Weeks 15-17 — weekly $10 contests do not run after Week 14)
+    for (const pw of hofWeeksToSync) {
+      if (weeksToAdjudicate.includes(pw)) continue;
+      let hofSyncResult = null;
+      try {
+        hofSyncResult = await syncHofWeekMatchups(pw, { force, preview });
+      } catch (hofErr) {
+        console.warn(`Playoff HOF matchup sync notice for week ${pw}:`, hofErr.message);
+        hofSyncResult = { success: false, error: hofErr.message };
+      }
+      results.push({
+        week: pw,
+        adjudication: {
+          week: pw,
+          status: 'not_applicable',
+          message: `Week ${pw} is a CRFFL Playoff week — weekly $10 regular-season contests ended after Week 14.`,
+        },
         hofSync: hofSyncResult,
       });
     }

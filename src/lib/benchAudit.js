@@ -141,9 +141,10 @@ export function calculateWeeklyBenchAudit(matchups = [], playerMap = {}, rosters
     };
   }
 
-  // Group matchups by matchup_id
+  // Group matchups by matchup_id (skip null/undefined matchup_ids for Bye & unpaired Toilet Bowl teams)
   const byMatchup = {};
   matchups.forEach(m => {
+    if (m.matchup_id == null) return;
     if (!byMatchup[m.matchup_id]) byMatchup[m.matchup_id] = [];
     byMatchup[m.matchup_id].push(m);
   });

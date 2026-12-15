@@ -38,9 +38,14 @@ export function getPacificDateTime() {
 export async function selfHealMarcusPowerRankings(currentWeekNumber) {
   try {
     let week = currentWeekNumber;
+    let seasonType = 'regular';
     if (!week) {
       const state = await getNflState();
       week = state?.week || 1;
+      seasonType = state?.season_type || 'regular';
+    }
+    if (seasonType !== 'regular' || week > 18) {
+      return { skipped: true, reason: 'Offseason / post-Week-18 cutoff', weekNumber: week };
     }
 
     // Check if rankings for this week already exist in DB
@@ -91,6 +96,10 @@ export async function autoDispatchOverdueReporters() {
     console.warn('[autoDispatch] Failed to get NFL state:', e.message);
   }
   const currentWeek = state?.week || 1;
+  const seasonType = state?.season_type || 'regular';
+  if (seasonType !== 'regular' || currentWeek > 18) {
+    return { skipped: true, reason: `Season concluded (${seasonType}, Week ${currentWeek})` };
+  }
   const results = {};
 
   // 1. Marty Sullivan: Tuesday >= 12:00 PM PT
@@ -119,8 +128,8 @@ export async function autoDispatchOverdueReporters() {
   const marcusResult = await selfHealMarcusPowerRankings(currentWeek);
   results.marcus = marcusResult;
 
-  // 3. Chloe Carmichael: Wednesday >= 12:00 PM PT
-  const isChloeDue = (day === 'Wednesday' && hour >= 12) || ['Thursday', 'Friday', 'Saturday', 'Sunday'].includes(day);
+  // 3. Chloe Carmichael: Wednesday >= 12:00 PM PT (Weeks 1-17 only)
+  const isChloeDue = currentWeek <= 17 && ((day === 'Wednesday' && hour >= 12) || ['Thursday', 'Friday', 'Saturday', 'Sunday'].includes(day));
   if (isChloeDue) {
     const { data: chloeArticle } = await supabase
       .from('newsroom_articles')
@@ -141,8 +150,8 @@ export async function autoDispatchOverdueReporters() {
     }
   }
 
-  // 4. Buck Callahan: Thursday >= 12:00 PM PT
-  const isBuckDue = (day === 'Thursday' && hour >= 12) || ['Friday', 'Saturday', 'Sunday'].includes(day);
+  // 4. Buck Callahan: Thursday >= 12:00 PM PT (Weeks 1-17 only)
+  const isBuckDue = currentWeek <= 17 && ((day === 'Thursday' && hour >= 12) || ['Friday', 'Saturday', 'Sunday'].includes(day));
   if (isBuckDue) {
     const { data: buckArticle } = await supabase
       .from('newsroom_articles')

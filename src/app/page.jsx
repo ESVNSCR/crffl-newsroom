@@ -1,5 +1,7 @@
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
+import { getNflState } from '@/lib/sleeper';
+import { getNewsroomPlayoffState } from '@/lib/playoffState';
 import { COLUMNISTS } from '@/lib/columnists';
 import HeroLeadStory from '@/components/HeroLeadStory';
 import DispatchesClient from '@/components/DispatchesClient';
@@ -34,18 +36,25 @@ export default async function HomePage({ searchParams }) {
     .filter((t) => t.rank <= 3)
     .sort((a, b) => a.rank - b.rank);
 
-  // 3. Fetch current week contest
+  // 3. Fetch live NFL week & Playoff/Contest state
+  const nflState = await getNflState().catch(() => ({ week: 14 }));
+  const liveWeek = nflState?.week || 14;
+  const isPlayoffMode = liveWeek >= 15;
+  const playoffState = isPlayoffMode
+    ? await getNewsroomPlayoffState(Math.min(17, liveWeek)).catch(() => null)
+    : null;
+
   const { data: contestRows } = await supabase
     .from('weekly_contests')
     .select('*')
-    .order('week_number', { ascending: true })
+    .eq('week_number', Math.min(14, liveWeek))
     .limit(1);
 
   const currentContest = contestRows?.[0] || {
     contest_name: 'Breakout',
     prize: '$10 Cash',
     description: 'The Starter who exceeds their projected points by the largest margin.',
-    week_number: 1,
+    week_number: Math.min(14, liveWeek),
   };
 
   const leadArticle = articles?.[0] || null;
@@ -255,38 +264,80 @@ export default async function HomePage({ searchParams }) {
             </Link>
           </div>
 
-          {/* Card 3: Active Weekly Contest */}
-          <div className="rounded-2xl bg-[#121824] border border-gray-800 p-6 space-y-4 shadow-lg">
-            <div className="flex items-center justify-between border-b border-gray-800 pb-3">
-              <div className="flex items-center space-x-2">
-                <h3 className="text-sm font-bold text-white uppercase tracking-wider">
-                  Weekly $10 Contest
+          {/* Card 3: Active Playoff & Toilet Bowl Card (Weeks 15-17) OR Weekly Contest (Weeks 1-14) */}
+          {isPlayoffMode && playoffState?.isPlayoffs ? (
+            <div className="rounded-2xl bg-gradient-to-br from-[#1a1428] via-[#121824] to-[#121824] border border-[#d4af37]/40 p-6 space-y-4 shadow-lg">
+              <div className="flex items-center justify-between border-b border-gray-800 pb-3">
+                <h3 className="text-sm font-bold text-[#d4af37] uppercase tracking-wider">
+                  🏆 {playoffState.roundInfo.name}
                 </h3>
+                <span className="text-[10px] font-mono text-amber-300 font-bold bg-amber-950/60 px-2 py-0.5 rounded border border-amber-700">
+                  Week {playoffState.weekNumber}
+                </span>
               </div>
-              <span className="text-[10px] font-mono text-emerald-400 font-bold bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-800">
-                {currentContest.prize}
-              </span>
-            </div>
 
-            <div className="space-y-2">
-              <h4 className="text-sm font-bold text-white">{currentContest.contest_name}</h4>
-              <p className="text-xs text-gray-300 leading-relaxed">
-                {currentContest.description}
-              </p>
-            </div>
+              {playoffState.byeTeams?.length > 0 && (
+                <div className="text-xs text-emerald-300 font-mono bg-emerald-950/30 border border-emerald-800/50 rounded-lg p-2.5">
+                  <span className="font-bold">👑 Week 15 Byes:</span>{' '}
+                  {playoffState.byeTeams.map((t) => `${t.managerName} (${t.teamName})`).join(' & ')}
+                </div>
+              )}
 
-            <div className="pt-2 flex items-center justify-between text-[11px] text-gray-400 border-t border-gray-800">
-              <span>Week {currentContest.week_number} On Deck</span>
-              <span className="text-[#d4af37] font-semibold">Tuesdays with Marty</span>
-            </div>
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-mono uppercase tracking-wider text-amber-400 font-bold">
+                  🚽 Toilet Bowl — 3-Wk Cumulative ($10)
+                </div>
+                <p className="text-[11px] text-gray-400 leading-relaxed">
+                  Weeks 15–17 combined total points (H2H matchups do not count; W15 QF losers join with their W15 scores).
+                </p>
+                {playoffState.toiletBowlTeams?.slice(0, 3).map((tb) => (
+                  <div key={tb.rosterId} className="flex items-center justify-between text-xs font-mono text-gray-200 bg-black/30 px-2.5 py-1.5 rounded">
+                    <span className="truncate">#{tb.toiletBowlRank} {tb.teamName}</span>
+                    <span className="text-amber-300 font-bold">{tb.cumulativeTotal.toFixed(1)}</span>
+                  </div>
+                ))}
+              </div>
 
-            <Link
-              href="/contests"
-              className="inline-flex items-center justify-center w-full py-2 px-3 rounded-xl bg-gray-800 hover:bg-gray-700 text-[#d4af37] font-semibold transition text-xs border border-gray-700 hover:border-[#d4af37]/40"
-            >
-              View 14-Week Contest & Payout Schedule →
-            </Link>
-          </div>
+              <Link
+                href="/gritzone"
+                className="inline-flex items-center justify-center w-full py-2 px-3 rounded-xl bg-[#d4af37]/15 hover:bg-[#d4af37]/25 text-[#d4af37] font-semibold transition text-xs border border-[#d4af37]/40"
+              >
+                Open Live Playoff &amp; Toilet Bowl Tracker →
+              </Link>
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-[#121824] border border-gray-800 p-6 space-y-4 shadow-lg">
+              <div className="flex items-center justify-between border-b border-gray-800 pb-3">
+                <div className="flex items-center space-x-2">
+                  <h3 className="text-sm font-bold text-white uppercase tracking-wider">
+                    Weekly $10 Contest
+                  </h3>
+                </div>
+                <span className="text-[10px] font-mono text-emerald-400 font-bold bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-800">
+                  {currentContest.prize}
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="text-sm font-bold text-white">{currentContest.contest_name}</h4>
+                <p className="text-xs text-gray-300 leading-relaxed">
+                  {currentContest.description}
+                </p>
+              </div>
+
+              <div className="pt-2 flex items-center justify-between text-[11px] text-gray-400 border-t border-gray-800">
+                <span>Week {currentContest.week_number} On Deck</span>
+                <span className="text-[#d4af37] font-semibold">Tuesdays with Marty</span>
+              </div>
+
+              <Link
+                href="/contests"
+                className="inline-flex items-center justify-center w-full py-2 px-3 rounded-xl bg-gray-800 hover:bg-gray-700 text-[#d4af37] font-semibold transition text-xs border border-gray-700 hover:border-[#d4af37]/40"
+              >
+                View 14-Week Contest &amp; Payout Schedule →
+              </Link>
+            </div>
+          )}
 
           {/* Card 4: Hall of Fame Pavilion Banner */}
           <div className="rounded-2xl bg-gradient-to-br from-[#121824] to-[#1a2336] border border-white/10 p-6 space-y-3 shadow-lg">

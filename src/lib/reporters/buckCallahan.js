@@ -6,6 +6,7 @@ import { getAuthorMemory, getDynamicRival, getCommissionerMemory } from '../memo
 import { parseModelOutput } from '../wordpress.js';
 import { getSleeperPlayerMap, resolvePlayerName, enrichMatchupsWithPlayerNames, sanitizeTextPlayerIds, sanitizeManagerNames } from '../sleeperPlayers.js';
 import { getEffectiveReporterPrompt } from '../promptManager.js';
+import { getNewsroomPlayoffState } from '../playoffState.js';
 
 export async function generateBuckPreview({ dryRun = false } = {}) {
   const [overview, nflNews, pastArticles, rivalInfo, commissionerDispatches, playerMap, buckPromptInfo] = await Promise.all([
@@ -31,12 +32,21 @@ export async function generateBuckPreview({ dryRun = false } = {}) {
 
   // Upcoming matchups for the upcoming weekend (enriched with player names & manager names)
   let upcomingMatchups = [];
+  let playoffState = null;
   try {
-    const rawM = await getLeagueMatchups(currentWeek);
+    const [rawM, pState] = await Promise.all([
+      getLeagueMatchups(currentWeek),
+      currentWeek >= 15 ? getNewsroomPlayoffState(currentWeek, overview).catch(() => null) : Promise.resolve(null),
+    ]);
     upcomingMatchups = enrichMatchupsWithPlayerNames(rawM, playerMap, overview.rosters);
+    playoffState = pState;
   } catch (err) {
     console.error(`Failed to fetch upcoming matchups for week ${currentWeek}:`, err);
   }
+
+  const playoffPromptBlock = playoffState?.isPlayoffs
+    ? `\n### PLAYOFF MODE DIRECTIVE (ACTIVE — ${playoffState.roundInfo.name.toUpperCase()})\n${playoffState.promptSummary}\n- YOUR COLUMN MUST SHIFT INTO FULL POSTSEASON MODE! Focus your main preview on the official Championship Bracket elimination matchups above (win-or-go-home stakes, Superflex pressure, seed advantages).\n- Explicitly salute the Division Winners resting on their Week 15 First-Round Bye (if Week 15) — NEVER fabricate a Week 15 head-to-head matchup for Bye teams!\n- Dedicate a sharp paragraph to the Toilet Bowl 3-week cumulative scoring race (Weeks 15–17). NEVER treat Sleeper's meaningless Toilet Bowl head-to-head pairings as real H2H games — frame it strictly around accumulating total points across Weeks 15, 16, and 17 (and Week 15 Quarterfinal losers carrying their Week 15 scores down into the Toilet Bowl).\n`
+    : '';
 
   const newsSummary = nflNews.map((n) => `• ${n.title}: ${n.description}`).join('\n') || 'Tough lineup decisions and crucial starting battles ahead across the NFL.';
 
@@ -121,7 +131,8 @@ COMMISSIONER'S OFFICIAL EXECUTIVE MEMORANDUMS (OFFICIAL LEAGUE RULINGS):
 ${commissionerDispatches}
 
 RAW SLEEPER DATA:
-Current Week: Week ${currentWeek}
+Current Week: Week ${currentWeek}${playoffState?.isPlayoffs ? ` (${playoffState.roundInfo.name})` : ''}
+${playoffPromptBlock}
 League Rosters & Named Starters:
 ${JSON.stringify(namedRosters, null, 2)}
 

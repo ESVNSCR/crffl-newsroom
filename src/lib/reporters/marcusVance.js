@@ -4,21 +4,35 @@ import { getLeagueOverview, getLeagueMatchups, MANAGERS } from '../sleeper.js';
 import { getAuthorMemory, getDynamicRival, getCommissionerMemory } from '../memory.js';
 import { getSleeperPlayerMap, resolvePlayerName, enrichMatchupsWithPlayerNames, sanitizeManagerNames } from '../sleeperPlayers.js';
 import { getEffectiveReporterPrompt } from '../promptManager.js';
+import { getNewsroomPlayoffState } from '../playoffState.js';
 
 
 /**
  * Calculates algorithmic baseline if manual ranking hasn't been submitted
  */
-function calculateAlgorithmicBaseline(rosters, isPreseason = false) {
+function calculateAlgorithmicBaseline(rosters, isPreseason = false, playoffState = null) {
   const list = Object.values(rosters).map((r) => {
     const totalGames = (r.wins || 0) + (r.losses || 0) + (r.ties || 0);
     const winPct = totalGames > 0 ? (r.wins + 0.5 * (r.ties || 0)) / totalGames : 0;
+    const pStatus = playoffState?.isPlayoffs ? playoffState.teamStatusMap?.[r.rosterId] : null;
+    const playoffTier = pStatus
+      ? (pStatus.bucket === 'champion' ? 6
+        : pStatus.bucket === 'championship' ? 5
+        : pStatus.bucket === 'bye' ? 4
+        : pStatus.bucket === 'semifinal' ? 4
+        : pStatus.bucket === 'quarterfinal' ? 3
+        : pStatus.bucket === 'third_place' ? 2
+        : 1)
+      : 0;
     return {
+      rosterId: r.rosterId,
       username: r.username,
       managerName: r.managerName,
       teamName: r.teamName,
       winPct: isPreseason ? 0 : winPct,
       pointsFor: isPreseason ? 0 : (r.pointsFor || 0),
+      playoffTier,
+      tbTotal: pStatus?.cumulativeTotal || 0,
     };
   });
 
@@ -28,6 +42,14 @@ function calculateAlgorithmicBaseline(rosters, isPreseason = false) {
       if (a.username === 'XWINGBLUE') return -1;
       if (b.username === 'XWINGBLUE') return 1;
       return (a.teamName || '').localeCompare(b.teamName || '');
+    });
+  } else if (playoffState?.isPlayoffs) {
+    // Playoff Mode: Active Championship Bracket teams above eliminated Toilet Bowl teams
+    list.sort((a, b) => {
+      if (b.playoffTier !== a.playoffTier) return b.playoffTier - a.playoffTier;
+      if (a.playoffTier === 1 && b.tbTotal !== a.tbTotal) return b.tbTotal - a.tbTotal;
+      if (b.winPct !== a.winPct) return b.winPct - a.winPct;
+      return b.pointsFor - a.pointsFor;
     });
   } else {
     // Sort primarily by win percentage, secondarily by points for
@@ -58,6 +80,10 @@ export async function generateMarcusPowerRankings({ dryRun = false, forcePreseas
   const currentWeek = overview.state.week || 1;
   const previousWeek = Math.max(1, currentWeek - 1);
   const isPreseasonOrWeekOne = currentWeek === 1 || forcePreseason;
+  const playoffState = currentWeek >= 15
+    ? await getNewsroomPlayoffState(currentWeek, overview).catch(() => null)
+    : null;
+  const isPlayoffs = Boolean(playoffState?.isPlayoffs);
 
   // Enrich rosters with named starters and named assets (DO NOT pass raw IDs to Gemini)
   const namedRosters = {};
@@ -99,7 +125,7 @@ export async function generateMarcusPowerRankings({ dryRun = false, forcePreseas
     baseline = manualSubmission.team_order;
     baselineSource = 'manual_eric';
   } else {
-    baseline = calculateAlgorithmicBaseline(overview.rosters, isPreseasonOrWeekOne);
+    baseline = calculateAlgorithmicBaseline(overview.rosters, isPreseasonOrWeekOne, playoffState);
   }
 
   // 2. Fetch previous week's power rankings to compute trends
@@ -259,7 +285,14 @@ ${isPreseasonOrWeekOne ? `SEASON PHASE: PRE-SEASON / OPENING BASELINE FOR WEEK 1
 - Base your entire analytical model on: pre-season draft equity, projected Expected Fantasy Points (xFP), structural lineup depth, and player opportunity shares.
 - Mention star starters and key assets by their real human names from the named roster data (e.g. Christian McCaffrey, Brock Purdy, Drake Maye, Jaxon Smith-Njigba).
 - ABSOLUTE PROHIBITION: NEVER refer to players as "player ####" or numeric IDs. Always use their actual names.
-- Every single team MUST have trend "▬" (this is the initial opening baseline, so no prior movement exists).` : `COMPLETED MATCHUPS (Week ${previousWeek}):\n${JSON.stringify(previousMatchups, null, 2)}`}
+- Every single team MUST have trend "▬" (this is the initial opening baseline, so no prior movement exists).` : isPlayoffs ? `SEASON PHASE: PLAYOFF MODE — ${playoffState.roundInfo.name.toUpperCase()} (WEEK ${currentWeek}).
+${playoffState.promptSummary}
+
+PLAYOFF POWER RANKINGS DIRECTIVE:
+- You are ranking the league IN THE CRFFL PLAYOFFS! Frame the top tier strictly around surviving Championship Contenders (Division Winners on First-Round Bye + active bracket teams) and the lower tier around the Toilet Bowl 3-Week Cumulative Scoring Race (Weeks 15–17).
+- Explicitly reference each team's playoff status (Bye, Quarterfinalist, Semifinalist, Championship Finalist, or Toilet Bowl cumulative contender). NEVER fabricate head-to-head matchups for Bye teams or Toilet Bowl teams!
+
+COMPLETED MATCHUPS (Week ${previousWeek}):\n${JSON.stringify(previousMatchups, null, 2)}` : `COMPLETED MATCHUPS (Week ${previousWeek}):\n${JSON.stringify(previousMatchups, null, 2)}`}
 
 CRFFL ROSTER & MANAGER TRANSLATION KEY:
 - [XWINGBLUE] = Eric | Team: Rebel Scum
@@ -415,11 +448,15 @@ Apply your secret directive to Rebel Scum.`;
       .eq('week_number', currentWeek)
       .maybeSingle();
 
+    const rankingTitle = isPlayoffs
+      ? `Week ${currentWeek} Playoff Power Rankings (${playoffState.roundInfo.shortName})`
+      : `Week ${currentWeek} Power Rankings`;
+
     if (existingArticle) {
       await supabase
         .from('newsroom_articles')
         .update({
-          title: `Week ${currentWeek} Power Rankings`,
+          title: rankingTitle,
           content_html: sanitizedIntroBlurb,
           summary: sanitizedIntroBlurb.slice(0, 350) + '...',
           rival_author: rivalInfo.rivalName,
@@ -434,7 +471,7 @@ Apply your secret directive to Rebel Scum.`;
           author_name: 'Dr. Marcus Vance',
           week_number: currentWeek,
           season: 2026,
-          title: `Week ${currentWeek} Power Rankings`,
+          title: rankingTitle,
           slug: `week-${currentWeek}-power-rankings`,
           category_name: 'Power Rankings',
           category_id: 32,

@@ -8,6 +8,7 @@ import { getSleeperPlayerMap, resolvePlayerName, enrichMatchupsWithPlayerNames, 
 import { calculateWeeklyBenchAudit } from '../benchAudit.js';
 import { auditWeeklyRecordsAgainstHallOfFame } from '../recordAudit.js';
 import { getEffectiveReporterPrompt } from '../promptManager.js';
+import { getNewsroomPlayoffState } from '../playoffState.js';
 import { adjudicateWeekContest } from '../contestAdjudicator.js';
 
 export async function generateMartyRecap({ dryRun = false } = {}) {
@@ -57,23 +58,31 @@ export async function generateMartyRecap({ dryRun = false } = {}) {
     season: 2026,
   });
 
-  // Fetch contest data from Supabase and live adjudication preview
-  const [{ data: contestData }, adjudication] = await Promise.all([
-    supabase
-      .from('weekly_contests')
-      .select('*')
-      .in('week_number', [weekToRecap, upcomingWeek]),
-    adjudicateWeekContest(weekToRecap, { preview: true }).catch((err) => {
-      console.warn('Adjudication preview notice in martySullivan:', err.message);
-      return null;
-    }),
+  // Fetch contest data (Weeks 1-14 only) and Playoff/Toilet Bowl state (Weeks 14-17)
+  const isPostseasonRecap = weekToRecap >= 15;
+  const isFinalRegularSeasonRecap = weekToRecap === 14;
+  const [{ data: contestData }, adjudication, playoffState] = await Promise.all([
+    weekToRecap <= 14
+      ? supabase.from('weekly_contests').select('*').in('week_number', [weekToRecap, upcomingWeek])
+      : Promise.resolve({ data: [] }),
+    weekToRecap <= 14
+      ? adjudicateWeekContest(weekToRecap, { preview: true }).catch((err) => {
+          console.warn('Adjudication preview notice in martySullivan:', err.message);
+          return null;
+        })
+      : Promise.resolve(null),
+    weekToRecap >= 14
+      ? getNewsroomPlayoffState(isPostseasonRecap ? weekToRecap : 15, overview).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const lastWeekContest = contestData?.find((c) => c.week_number === weekToRecap);
   const thisWeekContest = contestData?.find((c) => c.week_number === upcomingWeek);
 
   let completedContestReport = '';
-  if (lastWeekContest) {
+  if (isPostseasonRecap) {
+    completedContestReport = 'Regular-season $10 weekly contests concluded after Week 14. Focus instead on the Championship Bracket eliminations and the 3-week cumulative Toilet Bowl ($10 prize, Weeks 15–17).';
+  } else if (lastWeekContest) {
     if (adjudication?.status === 'completed' && adjudication.winner_manager) {
       completedContestReport = `"${lastWeekContest.contest_name}" (OFFICIAL FINAL WINNER: ${adjudication.winner_manager} [${adjudication.winner_team}] with ${adjudication.winner_player} scoring ${adjudication.winning_score}. Margin: ${adjudication.margin ?? 'N/A'} pts over runner-up ${adjudication.runner_up?.managerName || 'Field'}).`;
     } else if (adjudication?.status === 'stat_correction_pending') {
@@ -93,10 +102,24 @@ export async function generateMartyRecap({ dryRun = false } = {}) {
     completedContestReport = 'No contest logged.';
   }
 
+  const upcomingContestLine = isFinalRegularSeasonRecap
+    ? 'Regular-season weekly $10 contests have officially CONCLUDED! Next week kicks off the 3-Week CRFFL Playoffs (Division Winners on Week 15 Bye, Seeds #3–#6 in Quarterfinals) AND the 3-Week Cumulative Toilet Bowl ($10 prize across Weeks 15, 16, and 17).'
+    : isPostseasonRecap
+      ? (weekToRecap >= 17
+        ? 'Season complete! Crown both the CRFFL League Champion and the 3-Week Cumulative Toilet Bowl Champion ($10 prize).'
+        : `Postseason continues into Week ${upcomingWeek} (${upcomingWeek === 16 ? 'Playoff Semifinals — Week 15 QF losers carry their Week 15 scores down into the 6-team Toilet Bowl!' : 'CRFFL Championship Week & Toilet Bowl Finale!'}).`)
+      : (thisWeekContest
+        ? `"${thisWeekContest.contest_name}" (Prize: ${thisWeekContest.prize || '$10'} - Description: ${thisWeekContest.description || 'N/A'})`
+        : `Standard $10 Week ${upcomingWeek} Challenge on deck.`);
+
   const contestSummary = `
 - Completed Week ${weekToRecap} Contest: ${completedContestReport}
-- Upcoming Week ${upcomingWeek} Contest On Deck: ${thisWeekContest ? `"${thisWeekContest.contest_name}" (Prize: ${thisWeekContest.prize || '$10'} - Description: ${thisWeekContest.description || 'N/A'})` : `Standard $10 Week ${upcomingWeek} Challenge on deck.`}
+- Upcoming Week ${upcomingWeek} Status: ${upcomingContestLine}
   `.trim();
+
+  const playoffPromptBlock = playoffState?.isPlayoffs
+    ? `\n### PLAYOFF MODE BRIEFING (${isFinalRegularSeasonRecap ? 'REGULAR SEASON FINALE -> PLAYOFFS BEGIN WEEK 15!' : `RECAP OF WEEK ${weekToRecap} — ${playoffState.roundInfo.name.toUpperCase()}`})\n${playoffState.promptSummary}\n- ${isFinalRegularSeasonRecap ? 'Celebrate the end of the 14-week regular season, preview the locked Week 15 Playoff Quarterfinals & First-Round Byes, and introduce the 3-week cumulative Toilet Bowl starting in Week 15!' : 'Recap the official Playoff Bracket advances/eliminations, call out the Toilet Bowl 3-week cumulative standings (remembering that Week 15 Quarterfinal losers drop down WITH their Week 15 losing scores, and Sleeper Toilet Bowl H2H matchups DO NOT MATTER!), and do NOT invent a non-existent weekly $10 challenge.'}\n`
+    : '';
 
   const newsSummary = nflNews.map((n) => `• ${n.title}: ${n.description}`).join('\n') || 'NFL week wrapped up with plenty of roster shakeups and tough coaching choices.';
 
@@ -194,6 +217,7 @@ ${commissionerDispatches}
 
 WEEKLY CONTEST DATA (Current & Upcoming):
 ${contestSummary}
+${playoffPromptBlock}
 
 RAW SLEEPER DATA:
 Recapping Week: Week ${weekToRecap} (Pre-Season: ${isPreSeason})

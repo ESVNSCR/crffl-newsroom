@@ -97,14 +97,36 @@ async function handleDispatch(request) {
       );
     }
 
-    // Idempotency check: Don't republish if already published for this week unless force=true
+    // Idempotency & Season-End Cutoff Check
     if (!force) {
       let currentWeek = 1;
+      let seasonType = 'regular';
       try {
         const nflState = await getNflState();
         currentWeek = nflState?.week || 1;
+        seasonType = nflState?.season_type || 'regular';
       } catch (err) {
         console.warn('Could not fetch NFL state for dispatch idempotency check:', err.message);
+      }
+
+      // Offseason / Post-Championship Guard:
+      // CRFFL season runs Weeks 1-17. In Week 18 (Tuesday after Championship), allow Marty's Season Finale Recap
+      // and Marcus's Final Power Rankings, but skip Buck's Look-Ahead Preview and Chloe's Waiver Wire.
+      if (seasonType !== 'regular' || currentWeek > 18) {
+        return NextResponse.json({
+          success: true,
+          skipped: true,
+          message: `CRFFL 2026 season has concluded (${seasonType}, Week ${currentWeek}). Dispatch paused until next season.`,
+          reporter: normId,
+        });
+      }
+      if (currentWeek === 18 && (normId === 'buck_callahan' || normId === 'chloe_carmichael')) {
+        return NextResponse.json({
+          success: true,
+          skipped: true,
+          message: `CRFFL Championship concluded in Week 17 — skipping ${normId} preview/waiver dispatch in Week 18.`,
+          reporter: normId,
+        });
       }
 
       // Check if Marcus has already published power rankings for this week

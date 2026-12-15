@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
-import { getNflState, getLeagueUsers, getLeagueRosters, getLeagueMatchups, MANAGERS, DEFAULT_LEAGUE_ID } from '@/lib/sleeper';
+import { getNflState, getLeagueUsers, getLeagueRosters, getLeagueMatchups, getWinnersBracket, MANAGERS, DEFAULT_LEAGUE_ID } from '@/lib/sleeper';
 import { getSleeperPlayerMap } from '@/lib/sleeperPlayers';
+import { buildNewsroomPlayoffState } from '@/lib/playoffState';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -59,12 +60,10 @@ export async function GET(request) {
       };
     });
 
-    // 3. Group raw matchups by matchup_id
+    // 3. Build rich per-roster live scoring objects (keyed by rosterId)
+    const liveByRoster = {};
     const grouped = {};
     (matchupsRaw || []).forEach(m => {
-      const mid = m.matchup_id;
-      if (!grouped[mid]) grouped[mid] = [];
-
       const rosterInfo = rosterMap[m.roster_id] || {
         managerName: `Roster ${m.roster_id}`,
         teamName: `Team ${m.roster_id}`,
@@ -103,35 +102,39 @@ export async function GET(request) {
       });
 
       const currentPoints = Number((typeof m.points === 'number' ? m.points : 0).toFixed(2));
-      // Projected final points = current banked + (starters remaining * league average per starter ~14.8)
       const projected = Number((currentPoints + (startersRemaining * 14.8)).toFixed(2));
 
-      grouped[mid].push({
+      const teamObj = {
         rosterId: m.roster_id,
         managerName: rosterInfo.managerName,
         teamName: rosterInfo.teamName,
         logo: rosterInfo.logo,
         record: rosterInfo.record,
         points: currentPoints,
+        currentPoints,
         projected,
+        projectedPoints: projected,
         startersCount: starters.length,
         startersPlayed,
         startersRemaining,
         starters: starterDetails,
-      });
+      };
+
+      liveByRoster[m.roster_id] = teamObj;
+
+      // Only group valid non-null matchup_ids for regular season H2H
+      if (m.matchup_id != null) {
+        if (!grouped[m.matchup_id]) grouped[m.matchup_id] = [];
+        grouped[m.matchup_id].push(teamObj);
+      }
     });
 
-    // 4. Transform into 5 head-to-head match cards with GRITZone thrillers, win prob, and margin
-    const matchups = Object.entries(grouped).map(([mid, teams]) => {
-      const teamA = teams[0] || {};
-      const teamB = teams[1] || {};
-
+    const buildMatchupCard = (id, teamA, teamB, extra = {}) => {
       const pointsA = teamA.points || 0;
       const pointsB = teamB.points || 0;
       const margin = Number(Math.abs(pointsA - pointsB).toFixed(2));
       const leader = pointsA > pointsB ? teamA.managerName : pointsB > pointsA ? teamB.managerName : 'Tied';
 
-      // Win probability estimate based on projected scores and starters remaining
       const projA = teamA.projected || 1;
       const projB = teamB.projected || 1;
       const totalProj = projA + projB;
@@ -144,28 +147,18 @@ export async function GET(request) {
 
       let statusLabel = 'Pre-Game';
       if (teamA.startersPlayed > 0 || teamB.startersPlayed > 0) {
-        if (anyStartersPlaying) {
-          statusLabel = 'In Progress';
-        } else {
-          statusLabel = 'Final';
-        }
+        statusLabel = anyStartersPlaying ? 'In Progress' : 'Final';
       }
 
-      // Add win probabilities and point aliases to team objects
-      teamA.winProbability = winProbA;
-      teamA.currentPoints = pointsA;
-      teamA.projectedPoints = teamA.projected;
-
-      teamB.winProbability = winProbB;
-      teamB.currentPoints = pointsB;
-      teamB.projectedPoints = teamB.projected;
+      const tA = { ...teamA, winProbability: winProbA };
+      const tB = { ...teamB, winProbability: winProbB };
 
       return {
-        matchupId: Number(mid),
-        team1: teamA,
-        team2: teamB,
-        teamA,
-        teamB,
+        matchupId: id,
+        team1: tA,
+        team2: tB,
+        teamA: tA,
+        teamB: tB,
         margin,
         projectedMargin: Number(Math.abs(projA - projB).toFixed(2)),
         leader,
@@ -176,8 +169,97 @@ export async function GET(request) {
         isBlowout,
         status: statusLabel,
         statusLabel,
+        ...extra,
       };
-    });
+    };
+
+    // 4. Playoff Mode (Weeks 15-17) vs Regular Season (Weeks 1-14)
+    let isPlayoffs = false;
+    let playoffRound = null;
+    let byeTeams = [];
+    let toiletBowl = [];
+    let matchups = [];
+
+    if (currentWeek >= 15 && currentWeek <= 17) {
+      const priorPlayoffWeeks = [15, 16, 17].filter(w => w < currentWeek);
+      const [winnersBracket, ...priorMatchupsArr] = await Promise.all([
+        getWinnersBracket(DEFAULT_LEAGUE_ID).catch(() => []),
+        ...priorPlayoffWeeks.map(w => getLeagueMatchups(w, DEFAULT_LEAGUE_ID).catch(() => [])),
+      ]);
+
+      const playoffMatchupsByWeek = { [currentWeek]: matchupsRaw || [] };
+      priorPlayoffWeeks.forEach((w, idx) => {
+        playoffMatchupsByWeek[w] = Array.isArray(priorMatchupsArr[idx]) ? priorMatchupsArr[idx] : [];
+      });
+
+      const rostersForState = {};
+      (rosters || []).forEach(r => {
+        const info = rosterMap[r.roster_id] || {};
+        rostersForState[r.roster_id] = {
+          rosterId: r.roster_id,
+          managerName: info.managerName,
+          teamName: info.teamName,
+          logoUrl: info.logo,
+          division: r.settings?.division || null,
+          wins: r.settings?.wins || 0,
+          losses: r.settings?.losses || 0,
+          ties: r.settings?.ties || 0,
+          record: info.record || '0-0',
+          pointsFor: info.totalPoints || 0,
+        };
+      });
+
+      const pState = buildNewsroomPlayoffState({
+        weekNumber: currentWeek,
+        rostersMap: rostersForState,
+        winnersBracket,
+        playoffMatchupsByWeek,
+      });
+
+      isPlayoffs = true;
+      playoffRound = pState.roundInfo.name;
+
+      // Official Championship Bracket matchups ONLY
+      matchups = pState.playoffMatchups
+        .filter(pm => pm.teamA && pm.teamB)
+        .map((pm, idx) => {
+          const liveA = { ...(liveByRoster[pm.teamA.rosterId] || {}), seed: pm.teamA.seed };
+          const liveB = { ...(liveByRoster[pm.teamB.rosterId] || {}), seed: pm.teamB.seed };
+          return buildMatchupCard(idx + 1, liveA, liveB, {
+            playoffLabel: pm.label,
+            stage: pm.stage,
+          });
+        });
+
+      // Week 15 First-Round Bye Teams
+      byeTeams = pState.byeTeams.map(bt => ({
+        ...(liveByRoster[bt.rosterId] || {}),
+        seed: bt.seed,
+      }));
+
+      // Toilet Bowl 3-Week Cumulative Leaderboard (Weeks 15-17)
+      toiletBowl = pState.toiletBowlTeams.map(tb => {
+        const live = liveByRoster[tb.rosterId] || {};
+        const priorBanked = Number((tb.cumulativeTotal - tb.currentWeekPoints).toFixed(2));
+        const liveProjectedTotal = Number((priorBanked + (live.projected || tb.currentWeekPoints)).toFixed(2));
+        return {
+          ...live,
+          rank: tb.toiletBowlRank,
+          seed: tb.seed,
+          droppedFromPlayoffs: tb.droppedFromPlayoffs,
+          week15: tb.week15,
+          week16: tb.week16,
+          week17: tb.week17,
+          priorBanked,
+          cumulativeTotal: tb.cumulativeTotal,
+          projectedCumulativeTotal: liveProjectedTotal,
+        };
+      });
+    } else {
+      matchups = Object.entries(grouped)
+        .filter(([, teams]) => teams.length >= 2)
+        .map(([mid, teams]) => buildMatchupCard(Number(mid), teams[0], teams[1]));
+    }
 
     // Sort: GRITZone Thrillers first, then by closest margin
     matchups.sort((a, b) => {
@@ -189,9 +271,13 @@ export async function GET(request) {
     return NextResponse.json({
       success: true,
       week: currentWeek,
+      isPlayoffs,
+      playoffRound,
       seasonType: nflState?.season_type || 'regular',
       lastUpdated: new Date().toISOString(),
       matchups,
+      byeTeams,
+      toiletBowl,
     }, {
       headers: {
         'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=60',

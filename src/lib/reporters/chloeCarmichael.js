@@ -6,6 +6,7 @@ import { getAuthorMemory, getDynamicRival, getCommissionerMemory } from '../memo
 import { parseModelOutput } from '../wordpress.js';
 import { getSleeperPlayerMap, resolvePlayerName, enrichTransactionsWithPlayerNames, enrichMatchupsWithPlayerNames, sanitizeTextPlayerIds, sanitizeManagerNames } from '../sleeperPlayers.js';
 import { getEffectiveReporterPrompt } from '../promptManager.js';
+import { getNewsroomPlayoffState } from '../playoffState.js';
 
 export async function generateChloeTransactions({ dryRun = false } = {}) {
   const [overview, nflNews, pastArticles, rivalInfo, commissionerDispatches, playerMap, chloePromptInfo] = await Promise.all([
@@ -19,6 +20,12 @@ export async function generateChloeTransactions({ dryRun = false } = {}) {
   ]);
 
   const currentWeek = overview.state.week || 1;
+  const playoffState = currentWeek >= 15
+    ? await getNewsroomPlayoffState(currentWeek, overview).catch(() => null)
+    : null;
+  const playoffPromptBlock = playoffState?.isPlayoffs
+    ? `\nPLAYOFF MODE INSIDER BRIEFING (ACTIVE — ${playoffState.roundInfo.name.toUpperCase()}):\n${playoffState.promptSummary}\n- SHIFT INTO FULL POSTSEASON INSIDER MODE! Analyze every waiver add, FAAB bid, and roster drop through the lens of postseason stakes:\n  * Division Winners on a Week 15 Bye are stashing Week 16 defenses, handcuffs, and injury insurance.\n  * Quarterfinal / Semifinal / Championship teams are making desperate win-or-go-home upgrades.\n  * Toilet Bowl managers are hunting pure upside to rack up 3-week cumulative points (Weeks 15–17) for the $10 Toilet Bowl title — remember Sleeper H2H pairings do NOT matter in the Toilet Bowl!\n`
+    : '';
 
   // Enrich rosters with named starters
   const namedRosters = {};
@@ -175,17 +182,7 @@ ${rivalInfo.promptContext}
 
 COMMISSIONER'S OFFICIAL EXECUTIVE MEMORANDUMS (OFFICIAL LEAGUE RULINGS):
 ${commissionerDispatches}
-
-CRITICAL INVESTIGATIVE INSIDER BRIEFING (MUST COVER WITH WIT & ACCURACY):
-Review the transactions and Commissioner's Memorandum carefully regarding the Matthew Stafford / Moore Better / Rebel Scum saga:
-1. Moore Better (Mike M.) was harboring an ineligible player on IR, creating an illicit 3rd quarterback on his roster in violation of the strict 2-QB league cap.
-2. Rather than dropping a QB to waivers, Mike M. executed a trade with Commissioner Eric (Rebel Scum): Stafford for Chuba Hubbard.
-3. The league exploded in protest over fair play and sheltering ineligible assets behind platform glitches.
-4. To his credit (and humiliation), Commissioner Eric Vaughan was forced to step in as Chief Executive and officially VOID and REVERSE his own trade (Executive Order 2026-02), returning Stafford to Mike M. and Chuba to Eric!
-5. Mike M. was then forced to drop Matthew Stafford to waivers to satisfy the 2-QB limit.
-6. Then on Tuesday night / Wednesday morning waivers, Eric had to battle in the open market and bid a massive $57 of his own FAAB to win Stafford legally (while Marcus also put in a bid)!
-8. REAL-WORLD NFL INJURIES & ROSTER REALITY: Check the [INJURY: ...] tags attached to every dropped/added player. Specifically, Pam (Team GardenGoddess) dropped De'Von Achane because Achane suffered a devastating, season-ending torn ACL requiring surgery! Address this accurately as a somber, routine, and necessary housecleaning cut of a lost star to free up bench space—DO NOT claim he will spark a bidding war, as he is done for the season.
-9. Mike M. also spent FAAB on Jets players ($20 on Braelon Allen, $15 on Kenyon Sadiq).
+${playoffPromptBlock}
 
 TRANSACTIONS EXECUTED SINCE YOUR LAST COLUMN (PRIMARY FOCUS):
 ${formattedSinceLastColumn}

@@ -17,7 +17,9 @@ export default function TeamPlayoffAnalyticsCard({ teamAnalytics }) {
     futureSos,
     simulation,
     vanceSosInsight,
-    matchupDescription
+    matchupDescription,
+    isPlayoffs,
+    playoffStatus
   } = teamAnalytics;
 
   // Color scheme based on playoff seed tier
@@ -73,7 +75,7 @@ export default function TeamPlayoffAnalyticsCard({ teamAnalytics }) {
 
         {/* Current Playoff Path Tag */}
         <span className="text-[11px] font-mono font-medium text-gray-300 bg-black/40 px-2.5 py-1 rounded border border-white/5 truncate max-w-full">
-          {matchupDescription}
+          {isPlayoffs && playoffStatus?.label ? playoffStatus.label : matchupDescription}
         </span>
       </div>
 
@@ -172,25 +174,46 @@ export default function TeamPlayoffAnalyticsCard({ teamAnalytics }) {
             </div>
           </div>
 
-          {/* Remaining SOS */}
-          <div className="p-2.5 rounded-lg bg-white/5 border border-white/10 flex items-center justify-between">
-            <div>
-              <span className="text-gray-400 block text-[10px] uppercase">
-                Remaining Runway
-              </span>
-              <span className="text-[#d4af37] font-bold">
-                #{futureSos?.rank} in CRFFL ({futureSos?.label})
-              </span>
+          {/* Remaining SOS (Regular Season) OR Postseason Status (Playoffs) */}
+          {isPlayoffs || !futureSos || futureSos.recordStr === '0-0' ? (
+            <div className="p-2.5 rounded-lg bg-white/5 border border-white/10 flex items-center justify-between">
+              <div>
+                <span className="text-gray-400 block text-[10px] uppercase">
+                  Postseason Track
+                </span>
+                <span className="text-[#d4af37] font-bold">
+                  {playoffStatus?.label || (isPlayoff ? 'Championship Bracket' : 'Toilet Bowl (Weeks 15–17)')}
+                </span>
+              </div>
+              <div className="text-right text-[11px]">
+                <span className="text-gray-300 block font-semibold">
+                  {playoffStatus?.bucket === 'toilet_bowl' ? `${(playoffStatus.cumulativeTotal || 0).toFixed(2)} TB Pts` : `${champPct}% Title`}
+                </span>
+                <span className="text-gray-400 block text-[10px]">
+                  {playoffStatus?.bucket === 'toilet_bowl' ? '3-Wk Cumulative' : 'Single-Elimination'}
+                </span>
+              </div>
             </div>
-            <div className="text-right text-[11px]">
-              <span className="text-gray-300 block font-semibold">
-                {futureSos?.recordStr} (.{(Math.round((futureSos?.oppWinPct || 0) * 1000)).toString().padStart(3, '0')})
-              </span>
-              <span className="text-gray-400 block text-[10px]">
-                {futureSos?.oppAvgPpg} Opp PPG
-              </span>
+          ) : (
+            <div className="p-2.5 rounded-lg bg-white/5 border border-white/10 flex items-center justify-between">
+              <div>
+                <span className="text-gray-400 block text-[10px] uppercase">
+                  Remaining Runway
+                </span>
+                <span className="text-[#d4af37] font-bold">
+                  #{futureSos?.rank} in CRFFL ({futureSos?.label})
+                </span>
+              </div>
+              <div className="text-right text-[11px]">
+                <span className="text-gray-300 block font-semibold">
+                  {futureSos?.recordStr} (.{(Math.round((futureSos?.oppWinPct || 0) * 1000)).toString().padStart(3, '0')})
+                </span>
+                <span className="text-gray-400 block text-[10px]">
+                  {futureSos?.oppAvgPpg} Opp PPG
+                </span>
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         {/* Vance AI Schedule Outlook Blurb */}

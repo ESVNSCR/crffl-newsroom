@@ -7,10 +7,13 @@ export default function PlayoffPictureBanner({ analytics }) {
 
   if (!analytics || !analytics.standings) return null;
 
-  const { standings, bracket, activeWeek } = analytics;
+  const { standings, bracket, activeWeek, isPlayoffs, playoffState } = analytics;
   const byeTeams = bracket?.byeTeams || [];
   const wildcards = bracket?.wildcards || [];
   const bubbleTeams = bracket?.bubbleTeams || [];
+  const livePlayoffMatchups = playoffState?.playoffMatchups || [];
+  const toiletBowlTeams = playoffState?.toiletBowlTeams || [];
+  const playoffRoundName = playoffState?.roundInfo?.name || `Week ${activeWeek} Playoffs`;
 
   return (
     <div className="glass-panel border-2 border-[#d4af37]/40 shadow-2xl overflow-hidden rounded-2xl relative">
@@ -23,14 +26,14 @@ export default function PlayoffPictureBanner({ analytics }) {
           <div>
             <div className="flex items-center gap-2">
               <span className="text-[10px] sm:text-xs font-mono uppercase tracking-widest text-[#d4af37] font-bold">
-                Live CRFFL Postseason Grid
+                {isPlayoffs ? `CRFFL Postseason • ${playoffRoundName}` : 'Live CRFFL Postseason Grid'}
               </span>
               <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 animate-pulse">
                 Live Week {activeWeek}
               </span>
             </div>
             <h2 className="text-lg sm:text-2xl font-black text-white tracking-tight">
-              If The Playoffs Started Today
+              {isPlayoffs ? `CRFFL Playoffs: ${playoffRoundName}` : 'If The Playoffs Started Today'}
             </h2>
           </div>
         </div>
@@ -75,7 +78,7 @@ export default function PlayoffPictureBanner({ analytics }) {
                     className="p-4 rounded-xl bg-gradient-to-br from-emerald-950/40 via-black/60 to-black/80 border-2 border-emerald-500/50 shadow-[0_0_20px_rgba(16,185,129,0.15)] flex items-center gap-4 relative overflow-hidden"
                   >
                     <div className="absolute top-0 right-0 px-2.5 py-0.5 rounded-bl-lg bg-emerald-500/20 text-emerald-300 border-l border-b border-emerald-500/40 text-[10px] font-mono font-bold tracking-wider uppercase">
-                      Seed #{seedItem.seed} • {seedItem.divName} Champ
+                      Seed #{seedItem.seed} • {team.divisionName || seedItem.divName || 'Division'} Champ
                     </div>
 
                     <div className="w-14 h-14 rounded-xl bg-black/60 border border-emerald-500/40 p-1 flex-shrink-0 flex items-center justify-center">
@@ -212,47 +215,95 @@ export default function PlayoffPictureBanner({ analytics }) {
             </div>
           </div>
 
-          {/* Section 3: On The Bubble / In The Hunt (Seeds 7 to 10) */}
-          <div>
-            <div className="flex items-center gap-2 mb-3">
-              <span className="text-xs uppercase font-mono font-bold tracking-wider text-amber-400 flex items-center gap-1.5">
-                <span>⚠️</span>
-                <span>In The Hunt / Outside Cut Line (Seeds #7 to #10)</span>
-              </span>
-            </div>
+          {/* Section 3: Toilet Bowl 3-Week Cumulative Standings (Playoffs) OR On The Bubble (Regular Season) */}
+          {isPlayoffs && toiletBowlTeams.length > 0 ? (
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <span className="text-xs uppercase font-mono font-bold tracking-wider text-amber-400 flex items-center gap-1.5">
+                  <span>🚽</span>
+                  <span>Toilet Bowl — 3-Week Cumulative Score Race (Weeks 15–17 • $10 Prize)</span>
+                </span>
+                <span className="text-[10px] font-mono text-gray-400">
+                  H2H matchups do not matter • W15 QF losers carry W15 score down
+                </span>
+              </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {bubbleTeams.map((b) => {
-                const team = b.team;
-                return (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {toiletBowlTeams.map((tb) => (
                   <div
-                    key={b.seed}
-                    className="p-3 rounded-xl bg-black/50 border border-amber-500/30 flex items-center gap-3 relative overflow-hidden"
+                    key={tb.rosterId}
+                    className="p-3 rounded-xl bg-black/50 border border-amber-500/35 flex items-center justify-between gap-3"
                   >
-                    <span className="w-6 h-6 rounded-md bg-amber-500/20 text-amber-300 font-mono font-black text-xs flex items-center justify-center border border-amber-500/40 flex-shrink-0">
-                      #{b.seed}
-                    </span>
-
-                    <img
-                      src={team.logoUrl}
-                      alt={team.teamName}
-                      className="w-8 h-8 object-contain flex-shrink-0"
-                    />
-
-                    <div className="min-w-0 flex-grow">
-                      <div className="text-xs font-bold text-white truncate">
-                        {team.teamName}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-6 h-6 rounded-md bg-amber-500/20 text-amber-300 font-mono font-black text-xs flex items-center justify-center border border-amber-500/40 flex-shrink-0">
+                        #{tb.toiletBowlRank}
+                      </span>
+                      <img
+                        src={tb.logoUrl}
+                        alt={tb.teamName}
+                        className="w-8 h-8 object-contain flex-shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white truncate">
+                          {tb.teamName}
+                        </div>
+                        <div className="text-[10px] font-mono text-gray-400 truncate">
+                          {tb.managerName}{tb.droppedFromPlayoffs ? ' • From QF' : ''}
+                        </div>
                       </div>
-                      <div className="flex items-center justify-between text-[11px] font-mono text-gray-400">
-                        <span>{team.wins}-{team.losses}</span>
-                        <span className="text-amber-400 font-bold">{b.status}</span>
+                    </div>
+                    <div className="text-right font-mono flex-shrink-0">
+                      <div className="text-sm font-black text-amber-300">{tb.cumulativeTotal.toFixed(2)}</div>
+                      <div className="text-[9px] text-gray-400">
+                        W15:{tb.week15.toFixed(0)} W16:{tb.week16.toFixed(0)} W17:{tb.week17.toFixed(0)}
                       </div>
                     </div>
                   </div>
-                );
-              })}
+                ))}
+              </div>
             </div>
-          </div>
+          ) : (
+            <div>
+              <div className="flex items-center gap-2 mb-3">
+                <span className="text-xs uppercase font-mono font-bold tracking-wider text-amber-400 flex items-center gap-1.5">
+                  <span>⚠️</span>
+                  <span>In The Hunt / Outside Cut Line (Seeds #7 to #10)</span>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {bubbleTeams.map((b) => {
+                  const team = b.team;
+                  return (
+                    <div
+                      key={b.seed}
+                      className="p-3 rounded-xl bg-black/50 border border-amber-500/30 flex items-center gap-3 relative overflow-hidden"
+                    >
+                      <span className="w-6 h-6 rounded-md bg-amber-500/20 text-amber-300 font-mono font-black text-xs flex items-center justify-center border border-amber-500/40 flex-shrink-0">
+                        #{b.seed}
+                      </span>
+
+                      <img
+                        src={team.logoUrl}
+                        alt={team.teamName}
+                        className="w-8 h-8 object-contain flex-shrink-0"
+                      />
+
+                      <div className="min-w-0 flex-grow">
+                        <div className="text-xs font-bold text-white truncate">
+                          {team.teamName}
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] font-mono text-gray-400">
+                          <span>{team.wins}-{team.losses}</span>
+                          <span className="text-amber-400 font-bold">{b.status}</span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

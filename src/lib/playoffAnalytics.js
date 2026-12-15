@@ -12,6 +12,7 @@
  */
 
 import { DEFAULT_LEAGUE_ID, MANAGERS } from './sleeper.js';
+import { getNewsroomPlayoffState } from './playoffState.js';
 
 // In-memory cache for high-performance response times (TTL: 60s)
 let cachedData = null;
@@ -512,7 +513,13 @@ export async function getPlayoffAnalytics(targetWeek = null) {
       simResults[champion.rosterId].champCount++;
     }
 
-    // Attach simulation output and Vance analytical SOS assessment to each team
+    // Check if we are in live CRFFL Playoff Mode (Weeks 15-17)
+    const isPlayoffs = activeWeek >= 15;
+    const playoffState = isPlayoffs
+      ? await getNewsroomPlayoffState(activeWeek).catch(() => null)
+      : null;
+
+    // Attach simulation output, live playoff status, and Vance analytical SOS assessment to each team
     Object.values(teamStats).forEach(t => {
       const sr = simResults[t.rosterId];
       const pPct = Number(((sr.playoffCount / SIM_RUNS) * 100).toFixed(1));
@@ -521,6 +528,9 @@ export async function getPlayoffAnalytics(targetWeek = null) {
       const projWins = Number((sr.totalSimWins / SIM_RUNS).toFixed(1));
       const projLosses = Number((regularSeasonWeeks - projWins).toFixed(1));
 
+      t.isPlayoffs = isPlayoffs;
+      t.playoffRound = playoffState?.roundInfo?.name || null;
+      t.playoffStatus = playoffState?.teamStatusMap?.[t.rosterId] || null;
       t.simulation = {
         playoffPct: pPct,
         byePct: bPct,
@@ -530,14 +540,16 @@ export async function getPlayoffAnalytics(targetWeek = null) {
         projectedRecord: `${projWins}-${projLosses}`
       };
 
-      // Vance bespoke AI analytical blurb based on SOS & probabilities
-      t.vanceSosInsight = generateVanceSosInsight(t);
+      // Vance bespoke AI analytical blurb based on live season/playoff state
+      t.vanceSosInsight = generateVanceSosInsight(t, isPlayoffs, playoffState);
     });
 
     const result = {
       completedWeeks,
       futureWeeks,
       activeWeek,
+      isPlayoffs,
+      playoffState,
       standings: fullStandings,
       seedsMap,
       teamStats,
@@ -563,51 +575,34 @@ export async function getPlayoffAnalytics(targetWeek = null) {
 /**
  * Generates an analytical Schedule & Playoff Outlook blurb in Dr. Marcus Vance's voice
  */
-function generateVanceSosInsight(team) {
-  const { managerName, wins, losses, pastSos, futureSos, simulation, seed, isPlayoff } = team;
+function generateVanceSosInsight(team, isPlayoffs = false, playoffState = null) {
+  const { managerName, teamName, wins, losses, pointsFor, ppg, pastSos, futureSos, simulation, seed, playoffStatus } = team;
   const pPct = simulation.playoffPct;
   const cPct = simulation.champPct;
   const bPct = simulation.byePct;
 
-  if (managerName === 'Eric') {
-    return `Model confirms high structural floor: despite navigating a median past schedule (#${pastSos.rank} SOS), Eric faces CRFFL's #${futureSos.rank} hardest closing slate (${futureSos.recordStr}, .${Math.round(futureSos.oppWinPct * 1000)}). With a ${pPct}% playoff lock, optimization shifts toward Superflex efficiency to convert an 18.6% bye probability into week 15 rest.`;
+  if (isPlayoffs && playoffStatus) {
+    if (playoffStatus.bucket === 'champion') {
+      return `Mathematical perfection: ${managerName} (${teamName}) navigated the CRFFL postseason matrix to claim the Championship trophy after a ${wins}-${losses} (${pointsFor} PF) campaign.`;
+    }
+    if (playoffStatus.bucket === 'bye') {
+      return `Seed #${playoffStatus.seed} Division Champion resting on a coveted Week 15 First-Round Bye. Averaging ${ppg} PPG across a #${pastSos.rank}-ranked regular-season schedule, ${managerName} enters the Week 16 Semifinals fresh with ${cPct}% championship model equity.`;
+    }
+    if (playoffStatus.bucket === 'quarterfinal' || playoffStatus.bucket === 'semifinal' || playoffStatus.bucket === 'championship') {
+      return `Win-or-go-home postseason variance is live (${playoffStatus.label}). Backed by ${pointsFor} regular-season PF (${ppg} PPG) against a #${pastSos.rank} SOS, ${managerName} carries ${cPct}% title equity into single-elimination action.`;
+    }
+    if (playoffStatus.bucket === 'toilet_bowl') {
+      const tbTotal = (playoffStatus.cumulativeTotal || 0).toFixed(2);
+      const droppedNote = playoffStatus.droppedFromPlayoffs
+        ? ' Carrying their Week 15 Quarterfinal score down into the 6-team Toilet Bowl.'
+        : '';
+      return `Currently ranked #${playoffStatus.toiletBowlRank} in the 3-Week Cumulative Toilet Bowl (${tbTotal} pts across Weeks 15–17).${droppedNote} Sleeper head-to-head pairings are irrelevant here—pure cumulative scoring volume decides the $10 Toilet Bowl prize.`;
+    }
   }
 
-  if (managerName === 'Mike F.') {
-    return `The mathematical gold standard of CRFFL: league-leading ${team.pointsFor} PF powers an elite ${cPct}% championship model equity and ${bPct}% bye odds. An incoming #${futureSos.rank} SOS presents modest friction, but his 217.2 PPG floor insulates against single-elimination volatility.`;
+  if (!futureSos || futureSos.recordStr === '0-0') {
+    return `Regular-season ledger finalized at ${wins}-${losses} (${pointsFor} PF, ${ppg} PPG) against CRFFL's #${pastSos.rank} schedule (${pastSos.recordStr}). Entering postseason as Seed #${seed} with ${cPct}% championship model equity.`;
   }
 
-  if (managerName === 'Marcus') {
-    return `Commanding the St. Helens division with a dominant ${bPct}% first-round bye probability. While future schedule ranks #${futureSos.rank} in toughness, high-leverage starter output gives Team Killa MC a massive ${cPct}% title expectation—2nd highest in the entire league.`;
-  }
-
-  if (managerName === 'Corey') {
-    return `Remarkable efficiency profile: ${pPct}% playoff odds backed by a balanced remaining runway (#${futureSos.rank} SOS, .${Math.round(futureSos.oppWinPct * 1000)} opp win%). Sustaining double-century offensive totals will be critical to fend off Hood division challengers for the coveted bye.`;
-  }
-
-  if (managerName === 'KC') {
-    return `Vaulted into Seed #5, but our algorithms flag severe weather ahead: KC faces the #1 most brutal remaining schedule in CRFFL (${futureSos.recordStr}, .${Math.round(futureSos.oppWinPct * 1000)}). Holding a ${pPct}% playoff chance requires Christian McCaffrey to absorb heavy touch volume.`;
-  }
-
-  if (managerName === 'Mike M.') {
-    return `Currently holding the final wildcard ticket (Seed #6), Moore Better enjoys a favorable closing runway (#${futureSos.rank} SOS, .${Math.round(futureSos.oppWinPct * 1000)}). A solid ${pPct}% playoff projection and ${bPct}% live bye odds indicate strong second-half arbitrage value.`;
-  }
-
-  if (managerName === 'Pam') {
-    return `On the bubble tied at 5-5 but penalized by total scoring tiebreaker (Seed #7). The closing stretch is manageable (#${futureSos.rank} SOS), but her ${pPct}% playoff probability hinges on Josh Allen and Matthew Golden delivering repeat 35+ ceiling weeks.`;
-  }
-
-  if (managerName === 'Tolanda') {
-    return `Poised for positive regression: sitting at Seed #8 (0.0 GB from the cut) while gifted with the league's single easiest closing road (#${futureSos.rank} SOS, .${Math.round(futureSos.oppWinPct * 1000)}). A 39.5% playoff odds score represents prime breakout territory if her flex spots stabilize.`;
-  }
-
-  if (managerName === 'Randy') {
-    return `A tragic statistical anomaly: endured CRFFL's #${pastSos.rank} most punishing schedule (${pastSos.recordStr}, .${Math.round(pastSos.oppWinPct * 1000)}) while generating elite 193.6 PPG offense. A 9.0% playoff probability remains mathematically alive, but demands a flawless 4-0 closing sweep.`;
-  }
-
-  if (managerName === 'Jeff') {
-    return `Mathematical uphill battle: battered by the league's #${pastSos.rank} toughest gauntlet to date (${pastSos.recordStr}). Closing road softens significantly (#${futureSos.rank} SOS, .${Math.round(futureSos.oppWinPct * 1000)}), but a 2.0-game cutline deficit restricts postseason probability to ${pPct}%.`;
-  }
-
-  return `Analytical outlook: ${pPct}% playoff probability and ${cPct}% championship equity against a #${futureSos.rank} ranked remaining schedule (${futureSos.recordStr}, .${Math.round(futureSos.oppWinPct * 1000)}).`;
+  return `Analytical outlook: ${managerName} (${wins}-${losses}, ${ppg} PPG) holds ${pPct}% playoff odds, ${bPct}% first-round bye probability, and ${cPct}% championship equity facing CRFFL's #${futureSos.rank} remaining schedule (${futureSos.recordStr}, .${Math.round((futureSos.oppWinPct || 0) * 1000).toString().padStart(3, '0')}).`;
 }

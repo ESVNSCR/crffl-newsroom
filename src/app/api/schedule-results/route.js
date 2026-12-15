@@ -52,7 +52,7 @@ export async function GET(request) {
     ]);
 
     const currentWeek = nflState?.week || 3;
-    const targetMaxWeek = maxWeekParam ? Math.min(14, Number(maxWeekParam)) : currentWeek;
+    const targetMaxWeek = maxWeekParam ? Math.min(17, Number(maxWeekParam)) : Math.min(17, currentWeek);
 
     // Check if the current week's NFL slate has concluded (all games final)
     let isCurrentWeekCompleted = false;
@@ -95,9 +95,10 @@ export async function GET(request) {
       // A week is over if it's strictly in the past, or if it's currentWeek and all NFL games are final
       const isWeekOver = week < currentWeek || (week === currentWeek && isCurrentWeekCompleted);
 
-      // Group matchups by matchup_id
+      // Group matchups by matchup_id (skip null matchup_ids for Bye & unpaired Toilet Bowl rosters)
       const grouped = {};
       (matchups || []).forEach(m => {
+        if (m.matchup_id == null) return;
         if (!grouped[m.matchup_id]) grouped[m.matchup_id] = [];
         const teamName = rosterToTeam[m.roster_id] || `Team ${m.roster_id}`;
         grouped[m.matchup_id].push({

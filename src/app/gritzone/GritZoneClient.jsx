@@ -505,6 +505,10 @@ export default function GritZoneClient() {
 
   const matchups = matchupsData?.matchups || [];
   const weekNum = matchupsData?.week || 1;
+  const isPlayoffs = Boolean(matchupsData?.isPlayoffs);
+  const playoffRound = matchupsData?.playoffRound || null;
+  const byeTeams = matchupsData?.byeTeams || [];
+  const toiletBowl = matchupsData?.toiletBowl || [];
 
   return (
     <div className="min-h-screen bg-[#090d14] text-gray-100 flex flex-col font-sans pb-12">
@@ -523,7 +527,7 @@ export default function GritZoneClient() {
                   THE <span className="text-red-500 font-extrabold">GRIT</span>ZONE
                 </span>
                 <span className="text-[10px] font-mono font-bold uppercase bg-red-950/80 text-red-400 border border-red-700/50 px-1.5 py-0.5 rounded">
-                  Week {weekNum} Live
+                  {isPlayoffs ? `🏆 Week ${weekNum} • ${playoffRound}` : `Week ${weekNum} Live`}
                 </span>
               </div>
             </div>
@@ -600,13 +604,13 @@ export default function GritZoneClient() {
                   : 'text-gray-400 hover:text-gray-200'
               }`}
             >
-              <span>🏈 Matchups</span>
+              <span>{isPlayoffs ? '🏆 Playoffs' : '🏈 Matchups'}</span>
               <span
                 className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full ${
                   activeTab === 'matchups' ? 'bg-black/30 text-white' : 'bg-gray-800 text-gray-400'
                 }`}
               >
-                5
+                {matchups.length}
               </span>
             </button>
 
@@ -658,10 +662,12 @@ export default function GritZoneClient() {
                 <span className="text-xl shrink-0">🔥</span>
                 <div>
                   <h3 className="text-xs sm:text-sm font-bold text-white uppercase tracking-wide">
-                    Live CRFFL Action Desk
+                    {isPlayoffs ? `🏆 CRFFL Playoff Action Desk — ${playoffRound}` : 'Live CRFFL Action Desk'}
                   </h3>
                   <p className="text-[11px] sm:text-xs text-gray-400">
-                    5 Matchups • Instant Sleeper API sync • Win probability computed per snap
+                    {isPlayoffs
+                      ? `${matchups.length} Championship Bracket Game${matchups.length === 1 ? '' : 's'} • Instant Sleeper API sync • Toilet Bowl 3-Wk Cumulative below`
+                      : `${matchups.length || 5} Matchups • Instant Sleeper API sync • Win probability computed per snap`}
                   </p>
                 </div>
               </div>
@@ -735,16 +741,21 @@ export default function GritZoneClient() {
                     {/* Matchup Card Header */}
                     <div className="bg-[#121929] px-3.5 py-2 border-b border-gray-800/80 flex items-center justify-between text-xs">
                       <div className="flex items-center gap-2">
+                        {m.playoffLabel && (
+                          <span className="text-[10px] font-mono font-black uppercase text-[#d4af37] bg-[#d4af37]/15 border border-[#d4af37]/50 px-2 py-0.5 rounded">
+                            🏆 {m.playoffLabel}
+                          </span>
+                        )}
                         {isThriller ? (
                           <span className="flex items-center gap-1 text-[11px] font-black uppercase text-red-400 bg-red-950/80 border border-red-700/60 px-2 py-0.5 rounded">
                             <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-ping" />
                             Grit Thriller
                           </span>
-                        ) : (
+                        ) : !m.playoffLabel ? (
                           <span className="text-[11px] font-mono font-bold text-gray-400 uppercase">
                             Matchup #{m.matchupId}
                           </span>
-                        )}
+                        ) : null}
                         <span className="text-[11px] text-gray-400">
                           Spread: <span className="font-mono font-bold text-gray-200">{Number(margin).toFixed(2)} pts</span>
                         </span>
@@ -952,6 +963,89 @@ export default function GritZoneClient() {
                   </div>
                 );
               })}
+
+            {/* Week 15 First-Round Bye Watch */}
+            {!matchupsLoading && isPlayoffs && byeTeams.length > 0 && (
+              <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/20 p-3.5 sm:p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-mono font-black uppercase tracking-wider text-emerald-400">
+                    👑 First-Round Bye Watch (Idle Week {weekNum})
+                  </span>
+                  <span className="text-[10px] font-mono text-gray-400">Auto-Advance to Week 16 Semis</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {byeTeams.map((bt) => (
+                    <div key={bt.rosterId} className="flex items-center justify-between p-2.5 rounded-lg bg-black/50 border border-emerald-500/25">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="text-[10px] font-mono font-black px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                          #{bt.seed}
+                        </span>
+                        <div className="truncate">
+                          <div className="text-xs font-bold text-white truncate">{bt.teamName}</div>
+                          <div className="text-[10px] text-gray-400 font-mono">{bt.managerName} ({bt.record})</div>
+                        </div>
+                      </div>
+                      <div className="text-right font-mono shrink-0">
+                        <div className="text-xs font-bold text-emerald-300">{Number(bt.points || 0).toFixed(2)}</div>
+                        <div className="text-[9px] text-gray-500">Exhibition</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Toilet Bowl 3-Week Cumulative Leaderboard (Weeks 15-17) */}
+            {!matchupsLoading && isPlayoffs && toiletBowl.length > 0 && (
+              <div className="rounded-xl border border-amber-500/45 bg-[#0d131f] overflow-hidden shadow-lg">
+                <div className="bg-amber-950/40 px-3.5 py-2.5 border-b border-amber-500/30 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-mono font-black uppercase tracking-wider text-amber-400">
+                      🚽 Toilet Bowl — 3-Week Cumulative Score Race (Weeks 15–17)
+                    </div>
+                    <div className="text-[10px] text-gray-400">
+                      Sleeper H2H pairings do NOT matter • Highest 3-week total wins $10 (W15 QF losers join w/ W15 score)
+                    </div>
+                  </div>
+                </div>
+                <div className="divide-y divide-gray-800/70">
+                  {toiletBowl.map((tb) => (
+                    <div key={tb.rosterId} className="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-white/[0.02]">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className={`w-6 h-6 rounded-md font-mono font-black text-xs flex items-center justify-center border shrink-0 ${
+                          tb.rank === 1
+                            ? 'bg-amber-500/25 text-amber-300 border-amber-400'
+                            : 'bg-gray-800 text-gray-400 border-gray-700'
+                        }`}>
+                          #{tb.rank}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs sm:text-sm font-bold text-white truncate">
+                            {tb.teamName}
+                            {tb.droppedFromPlayoffs && (
+                              <span className="ml-1.5 text-[9px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                                From W15 QF
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] font-mono text-gray-400">
+                            {tb.managerName} • W15: {Number(tb.week15 || 0).toFixed(1)} | W16: {Number(tb.week16 || 0).toFixed(1)} | W17: {Number(tb.week17 || 0).toFixed(1)}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-right font-mono shrink-0">
+                        <div className="text-sm sm:text-base font-black text-amber-300">
+                          {Number(tb.cumulativeTotal || 0).toFixed(2)}
+                        </div>
+                        <div className="text-[10px] text-gray-400">
+                          Wk {weekNum}: +{Number(tb.points || 0).toFixed(1)} • Proj: {Number(tb.projectedCumulativeTotal || 0).toFixed(1)}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* RIGHT COLUMN: The War Room Chat (Visible if activeTab === 'chat' on mobile, always visible on lg) */}

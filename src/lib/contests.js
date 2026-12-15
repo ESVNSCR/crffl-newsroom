@@ -39,8 +39,8 @@ export const LEAGUE_PAYOUTS = [
     place: 'Toilet Bowl Winner',
     amount: 10,
     label: '$10',
-    tag: 'Consolation Champ',
-    description: 'Consolation bracket redemption champion.',
+    tag: '3-Week Cumulative Champ',
+    description: 'Highest 3-week cumulative score across Weeks 15–17 (4 non-playoff teams + 2 Week 15 playoff losers carrying their Week 15 scores).',
     badgeColor: 'border-emerald-700 text-emerald-300 bg-emerald-950/40',
   },
   {

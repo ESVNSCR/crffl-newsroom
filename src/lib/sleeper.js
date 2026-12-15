@@ -94,6 +94,18 @@ export async function getLeagueDetails(leagueId = DEFAULT_LEAGUE_ID) {
   return await res.json();
 }
 
+export async function getWinnersBracket(leagueId = DEFAULT_LEAGUE_ID) {
+  const res = await fetch(`https://api.sleeper.app/v1/league/${leagueId}/winners_bracket`, { cache: 'no-store' });
+  if (!res.ok) return [];
+  return await res.json();
+}
+
+export async function getLosersBracket(leagueId = DEFAULT_LEAGUE_ID) {
+  const res = await fetch(`https://api.sleeper.app/v1/league/${leagueId}/losers_bracket`, { cache: 'no-store' });
+  if (!res.ok) return [];
+  return await res.json();
+}
+
 /**
  * Builds a unified map of roster_id -> Manager Details (name, team, logo, record, points)
  */
@@ -132,6 +144,8 @@ export async function getLeagueOverview(leagueId = DEFAULT_LEAGUE_ID) {
       managerName: preset.managerName,
       teamName: preset.teamName,
       logoUrl: preset.logo,
+      division: r.settings?.division || null,
+      divisionName: r.settings?.division === 1 ? (league?.metadata?.division_1 || 'Hood') : r.settings?.division === 2 ? (league?.metadata?.division_2 || 'St. Helens') : null,
       wins,
       losses,
       ties,
@@ -146,6 +160,8 @@ export async function getLeagueOverview(leagueId = DEFAULT_LEAGUE_ID) {
     state,
     users,
     rosters: rosterMap,
+    league,
+    playoffWeekStart: league?.settings?.playoff_week_start || 15,
     scoringSettings: league?.scoring_settings || {},
   };
 }

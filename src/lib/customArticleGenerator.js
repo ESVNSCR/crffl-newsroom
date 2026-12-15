@@ -1,6 +1,7 @@
 import { ai, DEFAULT_MODEL } from './gemini.js';
 import { supabase } from './supabase.js';
 import { getNflState, getLeagueOverview, getLeagueMatchups, getLeagueTransactions } from './sleeper.js';
+import { getNewsroomPlayoffState } from './playoffState.js';
 import { getAuthorMemory } from './memory.js';
 import { parseModelOutput } from './wordpress.js';
 import { getPffNews } from './pff.js';
@@ -107,8 +108,8 @@ export async function generateCustomReporterArticle({
 
   // 3. Standings & Roster Lines
   const sortedRosters = Object.values(overview.rosters || {}).sort((a, b) => {
-    const winsA = a.settings?.wins || 0;
-    const winsB = b.settings?.wins || 0;
+    const winsA = a.wins ?? a.settings?.wins ?? 0;
+    const winsB = b.wins ?? b.settings?.wins ?? 0;
     if (winsB !== winsA) return winsB - winsA;
     return (b.pointsFor || 0) - (a.pointsFor || 0);
   });
@@ -116,9 +117,9 @@ export async function generateCustomReporterArticle({
   let standingsSection = '';
   if (options.standings && sortedRosters.length > 0) {
     standingsSection = `Official League Standings & Records (Week ${activeWeek}):\n` + sortedRosters.map((r, idx) => {
-      const wins = r.settings?.wins || 0;
-      const losses = r.settings?.losses || 0;
-      const ties = r.settings?.ties || 0;
+      const wins = r.wins ?? r.settings?.wins ?? 0;
+      const losses = r.losses ?? r.settings?.losses ?? 0;
+      const ties = r.ties ?? r.settings?.ties ?? 0;
       const recStr = ties > 0 ? `${wins}-${losses}-${ties}` : `${wins}-${losses}`;
       return `${idx + 1}. ${r.managerName} ("${r.teamName}"): Record ${recStr}, Points For: ${(r.pointsFor || 0).toFixed(2)}`;
     }).join('\n');
@@ -126,6 +127,16 @@ export async function generateCustomReporterArticle({
     standingsSection = `Official League Franchises & Managers:\n` + Object.values(overview.rosters || {}).map((r) => {
       return `- ${r.managerName} ("${r.teamName}")`;
     }).join('\n');
+  }
+
+  // 3b. Playoff Mode & Toilet Bowl Context (Weeks 15-17)
+  if (activeWeek >= 15) {
+    try {
+      const pState = await getNewsroomPlayoffState(activeWeek, overview);
+      if (pState?.isPlayoffs) {
+        standingsSection += `\n\n${pState.promptSummary}`;
+      }
+    } catch {}
   }
 
   // 4. Matchup Pairings & Box Scores
