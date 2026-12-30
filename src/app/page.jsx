@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 import { getNflState } from '@/lib/sleeper';
 import { getNewsroomPlayoffState } from '@/lib/playoffState';
+import { areAllReportersPaused } from '@/lib/reporterSchedules';
 import { COLUMNISTS } from '@/lib/columnists';
 import HeroLeadStory from '@/components/HeroLeadStory';
 import DispatchesClient from '@/components/DispatchesClient';
@@ -36,12 +37,16 @@ export default async function HomePage({ searchParams }) {
     .filter((t) => t.rank <= 3)
     .sort((a, b) => a.rank - b.rank);
 
-  // 3. Fetch live NFL week & Playoff/Contest state
-  const nflState = await getNflState().catch(() => ({ week: 14 }));
+  // 3. Fetch live NFL week, Playoff/Contest state & Offseason Hiatus status
+  const [nflState, isOffseasonShutdown] = await Promise.all([
+    getNflState().catch(() => ({ week: 14 })),
+    areAllReportersPaused().catch(() => false),
+  ]);
   const liveWeek = nflState?.week || 14;
-  const isPlayoffMode = liveWeek >= 15;
+  const seasonType = nflState?.season_type || 'regular';
+  const isPlayoffMode = liveWeek >= 15 || seasonType !== 'regular';
   const playoffState = isPlayoffMode
-    ? await getNewsroomPlayoffState(Math.min(17, liveWeek)).catch(() => null)
+    ? await getNewsroomPlayoffState(liveWeek >= 18 || seasonType !== 'regular' ? 18 : liveWeek).catch(() => null)
     : null;
 
   const { data: contestRows } = await supabase
@@ -92,6 +97,13 @@ export default async function HomePage({ searchParams }) {
             <div className="pt-0.5">
               <MastheadMotto />
             </div>
+            {isOffseasonShutdown && (
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[11px] font-mono font-bold tracking-wider uppercase">
+                <span>OFFSEASON HIATUS</span>
+                <span>•</span>
+                <span>SEASON VI COMPLETE — SPECIAL DISPATCHES ONLY UNTIL FALL</span>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -269,14 +281,31 @@ export default async function HomePage({ searchParams }) {
             <div className="rounded-2xl bg-gradient-to-br from-[#1a1428] via-[#121824] to-[#121824] border border-[#d4af37]/40 p-6 space-y-4 shadow-lg">
               <div className="flex items-center justify-between border-b border-gray-800 pb-3">
                 <h3 className="text-sm font-bold text-[#d4af37] uppercase tracking-wider">
-                  🏆 {playoffState.roundInfo.name}
+                  🏆 {playoffState.isSeasonComplete ? '2026 Season Complete' : playoffState.roundInfo.name}
                 </h3>
                 <span className="text-[10px] font-mono text-amber-300 font-bold bg-amber-950/60 px-2 py-0.5 rounded border border-amber-700">
-                  Week {playoffState.weekNumber}
+                  {playoffState.isSeasonComplete ? 'FINAL' : `Week ${playoffState.weekNumber}`}
                 </span>
               </div>
 
-              {playoffState.byeTeams?.length > 0 && (
+              {playoffState.isSeasonComplete && playoffState.seasonSummary?.champion && (
+                <div className="text-xs text-amber-200 font-mono bg-amber-950/40 border border-[#d4af37]/50 rounded-lg p-3 space-y-1">
+                  <div className="text-[10px] uppercase tracking-widest text-[#d4af37] font-bold">
+                    👑 2026 CRFFL Champion
+                  </div>
+                  <div className="text-sm font-black text-white">
+                    {playoffState.seasonSummary.champion.teamName} ({playoffState.seasonSummary.champion.managerName})
+                  </div>
+                  {playoffState.seasonSummary.runnerUp && (
+                    <div className="text-[11px] text-gray-300">
+                      def. {playoffState.seasonSummary.runnerUp.teamName},{' '}
+                      {playoffState.seasonSummary.champion.weekPoints.toFixed(2)} – {playoffState.seasonSummary.runnerUp.weekPoints.toFixed(2)}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {playoffState.weekNumber === 15 && playoffState.byeTeams?.length > 0 && (
                 <div className="text-xs text-emerald-300 font-mono bg-emerald-950/30 border border-emerald-800/50 rounded-lg p-2.5">
                   <span className="font-bold">👑 Week 15 Byes:</span>{' '}
                   {playoffState.byeTeams.map((t) => `${t.managerName} (${t.teamName})`).join(' & ')}

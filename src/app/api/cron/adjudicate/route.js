@@ -4,6 +4,7 @@ import { adjudicateWeekContest } from '@/lib/contestAdjudicator';
 import { syncHofWeekMatchups } from '@/lib/hofSync';
 import { verifyAdminSession } from '@/lib/adminAuth';
 import { supabase } from '@/lib/supabase';
+import { areAllReportersPaused } from '@/lib/reporterSchedules';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
@@ -24,6 +25,16 @@ async function handleAdjudication(request) {
 
   if (!isBearerValid && !isQueryValid && !adminCheck.authorized) {
     return NextResponse.json({ error: 'Unauthorized: Commissioner clearance required' }, { status: 401 });
+  }
+
+  // Respect Offseason Shutdown unless explicitly forced or targeting a specific week
+  if (!force && !requestedWeek && (await areAllReportersPaused())) {
+    return NextResponse.json({
+      success: true,
+      skipped: true,
+      offseasonShutdown: true,
+      message: 'Newsroom is shut down for the offseason. Weekly adjudication & HOF sync paused until next season.',
+    });
   }
 
   let weeksToAdjudicate = [];

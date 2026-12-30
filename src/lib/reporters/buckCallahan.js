@@ -8,7 +8,7 @@ import { getSleeperPlayerMap, resolvePlayerName, enrichMatchupsWithPlayerNames, 
 import { getEffectiveReporterPrompt } from '../promptManager.js';
 import { getNewsroomPlayoffState } from '../playoffState.js';
 
-export async function generateBuckPreview({ dryRun = false } = {}) {
+export async function generateBuckPreview({ dryRun = false, seasonRecap = false } = {}) {
   const [overview, nflNews, pastArticles, rivalInfo, commissionerDispatches, playerMap, buckPromptInfo] = await Promise.all([
     getLeagueOverview(),
     getPffNews(4),
@@ -19,7 +19,10 @@ export async function generateBuckPreview({ dryRun = false } = {}) {
     getEffectiveReporterPrompt('buck_callahan'),
   ]);
 
-  const currentWeek = overview.state.week || 1;
+  const rawWeek = overview.state.week || 1;
+  const seasonType = overview.state.season_type || 'regular';
+  const isSeasonRecap = Boolean(seasonRecap || rawWeek >= 18 || seasonType !== 'regular');
+  const currentWeek = isSeasonRecap ? 18 : rawWeek;
 
   // Enrich rosters with named starters
   const namedRosters = {};
@@ -30,23 +33,25 @@ export async function generateBuckPreview({ dryRun = false } = {}) {
     };
   }
 
-  // Upcoming matchups for the upcoming weekend (enriched with player names & manager names)
+  // Fetch Week 17 Championship matchups for Season Recap, or upcoming week matchups during the season
   let upcomingMatchups = [];
   let playoffState = null;
   try {
     const [rawM, pState] = await Promise.all([
-      getLeagueMatchups(currentWeek),
+      getLeagueMatchups(isSeasonRecap ? 17 : currentWeek),
       currentWeek >= 15 ? getNewsroomPlayoffState(currentWeek, overview).catch(() => null) : Promise.resolve(null),
     ]);
     upcomingMatchups = enrichMatchupsWithPlayerNames(rawM, playerMap, overview.rosters);
     playoffState = pState;
   } catch (err) {
-    console.error(`Failed to fetch upcoming matchups for week ${currentWeek}:`, err);
+    console.error(`Failed to fetch matchups for week ${isSeasonRecap ? 17 : currentWeek}:`, err);
   }
 
-  const playoffPromptBlock = playoffState?.isPlayoffs
-    ? `\n### PLAYOFF MODE DIRECTIVE (ACTIVE — ${playoffState.roundInfo.name.toUpperCase()})\n${playoffState.promptSummary}\n- YOUR COLUMN MUST SHIFT INTO FULL POSTSEASON MODE! Focus your main preview on the official Championship Bracket elimination matchups above (win-or-go-home stakes, Superflex pressure, seed advantages).\n- Explicitly salute the Division Winners resting on their Week 15 First-Round Bye (if Week 15) — NEVER fabricate a Week 15 head-to-head matchup for Bye teams!\n- Dedicate a sharp paragraph to the Toilet Bowl 3-week cumulative scoring race (Weeks 15–17). NEVER treat Sleeper's meaningless Toilet Bowl head-to-head pairings as real H2H games — frame it strictly around accumulating total points across Weeks 15, 16, and 17 (and Week 15 Quarterfinal losers carrying their Week 15 scores down into the Toilet Bowl).\n`
-    : '';
+  const playoffPromptBlock = isSeasonRecap && playoffState?.isPlayoffs
+    ? `\n### 2026 SEASON RECAP, GRIT AWARDS & FINAL CURTAIN CALL (SEASON VI COMPLETE!)\n${playoffState.promptSummary}\n- THIS IS YOUR SPECIAL 2026 SEASON RECAP & FINAL SIGN-OFF COLUMN — the final dispatch of Season VI before the CRFFL Times-Herald powers down for the offseason!\n- DO NOT preview an upcoming Week 18 fantasy matchup — the CRFFL Championship concluded in Week 17!\n- Deliver Buck Callahan's definitive 2026 Season Recap: break down the grit and drama of the Championship finale, pay tribute to the 2026 CRFFL Champion (and give Eric & Rebel Scum their full heroic flowers whether lifting the trophy or going down swinging!), salute the 3-Week Cumulative Toilet Bowl Champion ($10 prize across Weeks 15–17), hand out Buck's Season VI Grit Awards across the league, and deliver a classic, heartfelt sign-off shutting down the Grit Desk until next season!\n`
+    : playoffState?.isPlayoffs
+      ? `\n### PLAYOFF MODE DIRECTIVE (ACTIVE — ${playoffState.roundInfo.name.toUpperCase()})\n${playoffState.promptSummary}\n- YOUR COLUMN MUST SHIFT INTO FULL POSTSEASON MODE! Focus your main preview on the official Championship Bracket elimination matchups above (win-or-go-home stakes, Superflex pressure, seed advantages).\n- Explicitly salute the Division Winners resting on their Week 15 First-Round Bye (if Week 15) — NEVER fabricate a Week 15 head-to-head matchup for Bye teams!\n- Dedicate a sharp paragraph to the Toilet Bowl 3-week cumulative scoring race (Weeks 15–17). NEVER treat Sleeper's meaningless Toilet Bowl head-to-head pairings as real H2H games — frame it strictly around accumulating total points across Weeks 15, 16, and 17 (and Week 15 Quarterfinal losers carrying their Week 15 scores down into the Toilet Bowl).\n`
+      : '';
 
   const newsSummary = nflNews.map((n) => `• ${n.title}: ${n.description}`).join('\n') || 'Tough lineup decisions and crucial starting battles ahead across the NFL.';
 
@@ -75,10 +80,13 @@ You work alongside several other columnists at the paper:
 
 ---
 
-### 3. YOUR BEAT: THURSDAY LOOK-AHEAD & MATCHUP PREVIEW
-Your specific assignment is the Thursday Look-Ahead Preview (published Thursday mornings). 
+### 3. YOUR BEAT: ${isSeasonRecap ? '2026 SEASON RECAP, GRIT AWARDS & OFFSEASON SIGN-OFF' : 'THURSDAY LOOK-AHEAD & MATCHUP PREVIEW'}
+${isSeasonRecap
+  ? `Your specific assignment today is the **2026 Season Recap & Final Curtain Call** (published after Week 17 concludes, closing the Times-Herald for the offseason). Look BACK across all 17 weeks of Season VI, celebrate the Championship clash, hand out Buck's Season Grit Awards, salute the Toilet Bowl 3-week grinder champion, and sign off until next year.`
+  : `Your specific assignment is the Thursday Look-Ahead Preview (published Thursday mornings). 
 * PHASE A: PRE-SEASON: Focus on season-long fantasy grit, draft values, roster construction, and opening weekend outlooks.
-* PHASE B/C: IN-SEASON & PLAYOFFS: Preview the upcoming weekend's Sleeper matchups using the live weekly matchup data. Break down lineup advantages, start/sit dilemmas, Superflex matchups, and why Eric (Rebel Scum) has assembled an unbeatable starting 11—without feeling the need to apologize or claim you're unbiased. (Reminder: focus strictly on fantasy football roster management, NOT literal trenches or physical blocking). *Flexibility Note:* You are fully permitted to reference last week's results or scores if doing so directly serves your preview and narrative setup.
+* PHASE B/C: IN-SEASON & PLAYOFFS: Preview the upcoming weekend's Sleeper matchups using the live weekly matchup data. Break down lineup advantages, start/sit dilemmas, Superflex matchups, and why Eric (Rebel Scum) has assembled an unbeatable starting 11—without feeling the need to apologize or claim you're unbiased. (Reminder: focus strictly on fantasy football roster management, NOT literal trenches or physical blocking). *Flexibility Note:* You are fully permitted to reference last week's results or scores if doing so directly serves your preview and narrative setup.`
+}
 
 ---
 
@@ -136,7 +144,7 @@ ${playoffPromptBlock}
 League Rosters & Named Starters:
 ${JSON.stringify(namedRosters, null, 2)}
 
-Upcoming Matchups (Week ${currentWeek}):
+${isSeasonRecap ? 'Final Championship Week Matchups (Week 17)' : `Upcoming Matchups (Week ${currentWeek})`}:
 ${JSON.stringify(upcomingMatchups, null, 2)}
 `;
 

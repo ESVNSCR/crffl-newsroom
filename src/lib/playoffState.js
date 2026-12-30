@@ -52,9 +52,53 @@ export function buildNewsroomPlayoffState({
   }
 
   const wb = Array.isArray(winnersBracket) ? winnersBracket : [];
-  const r1Games = wb.filter((m) => (m.r || m.round) === 1).sort((a, b) => a.m - b.m);
-  const r2SemiGames = wb.filter((m) => (m.r || m.round) === 2 && !m.p).sort((a, b) => a.m - b.m);
-  const r3Games = wb.filter((m) => (m.r || m.round) === 3).sort((a, b) => (a.p || 99) - (b.p || 99));
+
+  const getWeekEntry = (rosterId, w) => (playoffMatchupsByWeek[w] || []).find((m) => m.roster_id === rosterId) || null;
+  const getWeekPts = (rosterId, w) => {
+    const e = getWeekEntry(rosterId, w);
+    return e ? parseFloat((e.points || 0).toFixed(2)) : 0;
+  };
+
+  // Resolve prior/current round winners & losers even before Sleeper updates winners_bracket on Tuesday morning
+  const bracketById = {};
+  wb.forEach((g) => { if (g.m != null) bracketById[g.m] = g; });
+
+  const resolveOutcome = (game) => {
+    if (!game) return { t1: null, t2: null, w: null, l: null };
+    const resolveSlot = (directId, fromRef) => {
+      if (directId) return directId;
+      if (!fromRef || typeof fromRef !== 'object') return null;
+      if (fromRef.w != null) return resolveOutcome(bracketById[fromRef.w]).w;
+      if (fromRef.l != null) return resolveOutcome(bracketById[fromRef.l]).l;
+      return null;
+    };
+    const t1 = resolveSlot(game.t1, game.t1_from);
+    const t2 = resolveSlot(game.t2, game.t2_from);
+    let w = game.w || null;
+    let l = game.l || null;
+    if ((!w || !l) && t1 && t2) {
+      const r = game.r || game.round;
+      const gameWeek = r === 1 ? 15 : r === 2 ? 16 : r === 3 ? 17 : null;
+      if (gameWeek && week > gameWeek) {
+        const p1 = getWeekPts(t1, gameWeek);
+        const p2 = getWeekPts(t2, gameWeek);
+        if (p1 > 0 || p2 > 0) {
+          w = p1 >= p2 ? t1 : t2;
+          l = p1 >= p2 ? t2 : t1;
+        }
+      }
+    }
+    return { t1, t2, w, l };
+  };
+
+  const resolvedWb = wb.map((g) => {
+    const res = resolveOutcome(g);
+    return { ...g, t1: res.t1, t2: res.t2, w: res.w, l: res.l };
+  });
+
+  const r1Games = resolvedWb.filter((m) => (m.r || m.round) === 1).sort((a, b) => a.m - b.m);
+  const r2SemiGames = resolvedWb.filter((m) => (m.r || m.round) === 2 && !m.p).sort((a, b) => a.m - b.m);
+  const r3Games = resolvedWb.filter((m) => (m.r || m.round) === 3).sort((a, b) => (a.p || 99) - (b.p || 99));
 
   const r1RosterIds = new Set();
   r1Games.forEach((g) => {
@@ -102,12 +146,6 @@ export function buildNewsroomPlayoffState({
     .filter((t) => !playoffRosterSet.has(t.rosterId))
     .sort((a, b) => b.wins - a.wins || b.pointsFor - a.pointsFor);
   nonPlayoffTeams.forEach((t, i) => { seedMap[t.rosterId] = i + 7; });
-
-  const getWeekEntry = (rosterId, w) => (playoffMatchupsByWeek[w] || []).find((m) => m.roster_id === rosterId) || null;
-  const getWeekPts = (rosterId, w) => {
-    const e = getWeekEntry(rosterId, w);
-    return e ? parseFloat((e.points || 0).toFixed(2)) : 0;
-  };
 
   const hydrateGame = (g, w, label, shortLabel, stage) => {
     const t1 = g.t1 ? rostersMap[g.t1] : null;
@@ -183,13 +221,33 @@ export function buildNewsroomPlayoffState({
   const champGame = finalsGames.find((g) => g.stage === 'championship');
   const thirdGame = finalsGames.find((g) => g.stage === 'third_place');
 
+  const isSeasonComplete = week >= 18 || Boolean(champGame?.winnerRosterId);
+  const resolveParticipant = (game, rosterId) => {
+    if (!game || !rosterId) return null;
+    if (game.teamA?.rosterId === rosterId) return game.teamA;
+    if (game.teamB?.rosterId === rosterId) return game.teamB;
+    return rostersMap[rosterId] ? { ...rostersMap[rosterId], weekPoints: getWeekPts(rosterId, 17) } : null;
+  };
+
+  const champion = champGame?.winnerRosterId ? resolveParticipant(champGame, champGame.winnerRosterId) : null;
+  const runnerUp = champGame?.loserRosterId ? resolveParticipant(champGame, champGame.loserRosterId) : null;
+  const thirdPlace = thirdGame?.winnerRosterId ? resolveParticipant(thirdGame, thirdGame.winnerRosterId) : null;
+  const fourthPlace = thirdGame?.loserRosterId ? resolveParticipant(thirdGame, thirdGame.loserRosterId) : null;
+  const toiletBowlChampion = isSeasonComplete && toiletBowlTeams.length > 0 ? toiletBowlTeams[0] : null;
+
   allTeams.forEach((t) => {
     const id = t.rosterId;
     const seed = seedMap[id] || null;
     const tb = toiletBowlTeams.find((x) => x.rosterId === id);
 
     if (champGame?.winnerRosterId === id) {
-      teamStatusMap[id] = { bucket: 'champion', label: '🏆 CRFFL CHAMPION', seed, isAlive: true };
+      teamStatusMap[id] = { bucket: 'champion', label: '🏆 2026 CRFFL CHAMPION', seed, isAlive: true, finalFinish: 1 };
+    } else if (champGame?.loserRosterId === id) {
+      teamStatusMap[id] = { bucket: 'runner_up', label: '🥈 2026 CRFFL Runner-Up', seed, isAlive: false, finalFinish: 2 };
+    } else if (thirdGame?.winnerRosterId === id) {
+      teamStatusMap[id] = { bucket: 'third_place', label: '🥉 3rd Place Finish', seed, isAlive: false, finalFinish: 3 };
+    } else if (thirdGame?.loserRosterId === id) {
+      teamStatusMap[id] = { bucket: 'fourth_place', label: '4th Place Finish', seed, isAlive: false, finalFinish: 4 };
     } else if (champGame && (champGame.teamA?.rosterId === id || champGame.teamB?.rosterId === id)) {
       teamStatusMap[id] = { bucket: 'championship', label: '🏆 Championship Finalist', seed, isAlive: true };
     } else if (thirdGame && (thirdGame.teamA?.rosterId === id || thirdGame.teamB?.rosterId === id)) {
@@ -201,11 +259,15 @@ export function buildNewsroomPlayoffState({
     } else if (week === 16 && sfGames.some((g) => g.teamA?.rosterId === id || g.teamB?.rosterId === id)) {
       teamStatusMap[id] = { bucket: 'semifinal', label: `Seed #${seed} — Semifinalist`, seed, isAlive: true };
     } else if (tb) {
+      const tbLabel = isSeasonComplete && tb.toiletBowlRank === 1
+        ? `🚽 Toilet Bowl Champion ($10 — ${tb.cumulativeTotal.toFixed(1)} pts)`
+        : `🚽 Toilet Bowl #${tb.toiletBowlRank} (${tb.cumulativeTotal.toFixed(1)} pts)`;
       teamStatusMap[id] = {
         bucket: 'toilet_bowl',
-        label: `🚽 Toilet Bowl #${tb.toiletBowlRank} (${tb.cumulativeTotal.toFixed(1)} pts)`,
+        label: tbLabel,
         seed,
         isAlive: false,
+        finalFinish: 4 + tb.toiletBowlRank,
         toiletBowlRank: tb.toiletBowlRank,
         cumulativeTotal: tb.cumulativeTotal,
         droppedFromPlayoffs: tb.droppedFromPlayoffs,
@@ -250,8 +312,22 @@ export function buildNewsroomPlayoffState({
     });
   }
 
+  if (isSeasonComplete) {
+    lines.push('\n=== OFFICIAL 2026 CRFFL FINAL SEASON RESULTS (SEASON VI COMPLETE) ===');
+    if (champion && runnerUp) {
+      lines.push(`- 🏆 2026 CRFFL CHAMPION: ${champion.managerName} (${champion.teamName}) defeated ${runnerUp.managerName} (${runnerUp.teamName}), ${champion.weekPoints.toFixed(2)} to ${runnerUp.weekPoints.toFixed(2)}!`);
+    }
+    if (thirdPlace && fourthPlace) {
+      lines.push(`- 🥉 3RD PLACE: ${thirdPlace.managerName} (${thirdPlace.teamName}) defeated ${fourthPlace.managerName} (${fourthPlace.teamName}), ${thirdPlace.weekPoints.toFixed(2)} to ${fourthPlace.weekPoints.toFixed(2)}.`);
+    }
+    if (toiletBowlChampion) {
+      lines.push(`- 🚽 2026 TOILET BOWL CHAMPION ($10 PRIZE): ${toiletBowlChampion.managerName} (${toiletBowlChampion.teamName}) with a 3-week cumulative total of ${toiletBowlChampion.cumulativeTotal.toFixed(2)} pts (W15: ${toiletBowlChampion.week15.toFixed(2)}, W16: ${toiletBowlChampion.week16.toFixed(2)}, W17: ${toiletBowlChampion.week17.toFixed(2)}).`);
+    }
+  }
+
   return {
     isPlayoffs: true,
+    isSeasonComplete,
     weekNumber: week,
     roundInfo,
     seedMap,
@@ -261,6 +337,13 @@ export function buildNewsroomPlayoffState({
     allRounds: { qf: qfGames, sf: sfGames, finals: finalsGames },
     toiletBowlTeams,
     teamStatusMap,
+    seasonSummary: {
+      champion,
+      runnerUp,
+      thirdPlace,
+      fourthPlace,
+      toiletBowlChampion,
+    },
     promptSummary: lines.join('\n'),
   };
 }

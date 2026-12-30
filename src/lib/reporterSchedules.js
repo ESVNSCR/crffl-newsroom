@@ -230,3 +230,104 @@ export async function updateReporterSchedule(reporterId, updates, updatedBy = 'C
   return data;
 }
 
+export const AUTOMATED_REPORTER_IDS = [
+  'marty_sullivan',
+  'marcus_vance',
+  'chloe_carmichael',
+  'buck_callahan',
+];
+
+/**
+ * Bulk-enable or bulk-pause all 4 automated newsroom columnists
+ * (used for Offseason Shutdown and Next-Season Restart).
+ */
+export async function setAllReportersEnabled(enabled, updatedBy = 'Commissioner Eric Vaughan') {
+  const existingSchedules = await getReporterSchedules();
+  const updated = [];
+
+  for (const rid of AUTOMATED_REPORTER_IDS) {
+    const cur = existingSchedules.find((s) => s.reporter_id === rid) || DEFAULT_SCHEDULES.find((d) => d.reporter_id === rid);
+    const res = await updateReporterSchedule(
+      rid,
+      {
+        day_of_week: cur?.day_of_week,
+        time_of_day: cur?.time_of_day,
+        enabled: Boolean(enabled),
+      },
+      updatedBy
+    );
+    updated.push(res);
+  }
+
+  return updated;
+}
+
+/**
+ * Returns true when all 4 automated staff reporters are currently paused (Offseason Hiatus).
+ */
+export async function areAllReportersPaused() {
+  try {
+    const schedules = await getReporterSchedules();
+    const staff = schedules.filter((s) => AUTOMATED_REPORTER_IDS.includes(s.reporter_id));
+    return staff.length > 0 && staff.every((s) => s.enabled === false);
+  } catch (err) {
+    console.warn('areAllReportersPaused check error:', err.message);
+    return false;
+  }
+}
+
+/**
+ * Returns publication status of the 4 Season Recap articles (week_number = 18) for the given season.
+ */
+export async function getSeasonRecapProgress(season = 2026) {
+  const { data: recapArticles } = await supabase
+    .from('newsroom_articles')
+    .select('author_id, title, slug, created_at')
+    .eq('season', season)
+    .eq('week_number', 18)
+    .eq('status', 'published');
+
+  const publishedMap = {};
+  (recapArticles || []).forEach((a) => {
+    publishedMap[normalizeReporterId(a.author_id)] = a;
+  });
+
+  const reporters = AUTOMATED_REPORTER_IDS.map((rid) => ({
+    reporter_id: rid,
+    reporter_name: DEFAULT_SCHEDULES.find((d) => d.reporter_id === rid)?.reporter_name || rid,
+    published: Boolean(publishedMap[rid]),
+    article: publishedMap[rid] || null,
+  }));
+
+  const completedCount = reporters.filter((r) => r.published).length;
+  return {
+    season,
+    completedCount,
+    totalCount: AUTOMATED_REPORTER_IDS.length,
+    allPublished: completedCount === AUTOMATED_REPORTER_IDS.length,
+    reporters,
+  };
+}
+
+/**
+ * After each Week 18 Season Recap publishes, check if all 4 reporters have published their
+ * Season Recap. Once all 4 are live, automatically shut down the automated newsroom
+ * (enabled = false on all 4 schedules) until the Commissioner restarts it next season.
+ * Custom articles (/api/admin/generate-custom) remain available throughout the offseason.
+ */
+export async function checkAndTriggerSeasonEndShutdown(season = 2026) {
+  const progress = await getSeasonRecapProgress(season);
+  if (!progress.allPublished) {
+    return { shutdownTriggered: false, ...progress };
+  }
+
+  const alreadyPaused = await areAllReportersPaused();
+  if (alreadyPaused) {
+    return { shutdownTriggered: false, alreadyShutdown: true, ...progress };
+  }
+
+  await setAllReportersEnabled(false, `Auto-Shutdown (${season} Season Recaps Complete)`);
+  console.log(`[Newsroom] All 4 ${season} Season Recap articles published. Automated newsroom is now SHUT DOWN for the offseason until restarted by the Commissioner.`);
+  return { shutdownTriggered: true, ...progress };
+}
+

@@ -4,6 +4,12 @@ import { generateMarcusPowerRankings } from './reporters/marcusVance.js';
 import { generateMartyRecap } from './reporters/martySullivan.js';
 import { generateChloeTransactions } from './reporters/chloeCarmichael.js';
 import { generateBuckPreview } from './reporters/buckCallahan.js';
+import {
+  getReporterScheduleById,
+  areAllReportersPaused,
+  checkAndTriggerSeasonEndShutdown,
+  getSeasonRecapProgress,
+} from './reporterSchedules.js';
 
 // In-memory concurrency locks to prevent multiple simultaneous requests
 // from triggering duplicate AI generations in the same instance
@@ -37,6 +43,12 @@ export function getPacificDateTime() {
  */
 export async function selfHealMarcusPowerRankings(currentWeekNumber) {
   try {
+    // Respect Commissioner pause / Offseason Shutdown
+    const marcusSched = await getReporterScheduleById('marcus_vance');
+    if (marcusSched && marcusSched.enabled === false) {
+      return { skipped: true, reason: 'Marcus Vance schedule paused (Offseason Shutdown)' };
+    }
+
     let week = currentWeekNumber;
     let seasonType = 'regular';
     if (!week) {
@@ -44,19 +56,19 @@ export async function selfHealMarcusPowerRankings(currentWeekNumber) {
       week = state?.week || 1;
       seasonType = state?.season_type || 'regular';
     }
-    if (seasonType !== 'regular' || week > 18) {
-      return { skipped: true, reason: 'Offseason / post-Week-18 cutoff', weekNumber: week };
-    }
+    const isSeasonRecap = week >= 18 || seasonType !== 'regular';
+    const targetWeek = isSeasonRecap ? 18 : week;
 
     // Check if rankings for this week already exist in DB
     const { data: existingRanking } = await supabase
       .from('power_rankings')
       .select('id, week_number')
-      .eq('week_number', week)
+      .eq('season', 2026)
+      .eq('week_number', targetWeek)
       .maybeSingle();
 
     if (existingRanking) {
-      return { alreadyExists: true, weekNumber: week };
+      return { alreadyExists: true, weekNumber: targetWeek };
     }
 
     const { day, hour } = getPacificDateTime();
@@ -64,17 +76,20 @@ export async function selfHealMarcusPowerRankings(currentWeekNumber) {
     const isLaterInWeek = ['Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].includes(day);
 
     if (isTuesdayAfter2pm || isLaterInWeek) {
-      const lockKey = `marcus_week_${week}`;
+      const lockKey = `marcus_week_${targetWeek}`;
       if (activeGenerations[lockKey]) {
-        console.log(`[selfHealMarcus] Generation already in progress for Week ${week}. Awaiting existing promise...`);
+        console.log(`[selfHealMarcus] Generation already in progress for Week ${targetWeek}. Awaiting existing promise...`);
         return await activeGenerations[lockKey];
       }
 
-      console.log(`[selfHealMarcus] Week ${week} Power Rankings missing past Tuesday 2:00 PM PT. Triggering JIT generation...`);
-      activeGenerations[lockKey] = generateMarcusPowerRankings({ dryRun: false });
+      console.log(`[selfHealMarcus] Week ${targetWeek} Power Rankings missing past Tuesday 2:00 PM PT. Triggering JIT generation...`);
+      activeGenerations[lockKey] = generateMarcusPowerRankings({ dryRun: false, seasonRecap: isSeasonRecap });
       const result = await activeGenerations[lockKey];
       delete activeGenerations[lockKey];
-      return { generated: true, weekNumber: week, result };
+      if (isSeasonRecap) {
+        await checkAndTriggerSeasonEndShutdown(2026).catch(() => {});
+      }
+      return { generated: true, weekNumber: targetWeek, result };
     }
 
     return { skipped: true, reason: 'Before scheduled publication time (Tuesday 2:00 PM PT)' };
@@ -88,6 +103,11 @@ export async function selfHealMarcusPowerRankings(currentWeekNumber) {
  * Evaluates all editorial beats and auto-dispatches any overdue columnists.
  */
 export async function autoDispatchOverdueReporters() {
+  // Respect full Offseason Shutdown
+  if (await areAllReportersPaused()) {
+    return { skipped: true, offseasonShutdown: true, reason: 'All automated reporters are paused (Offseason Shutdown).' };
+  }
+
   const { day, hour } = getPacificDateTime();
   let state = null;
   try {
@@ -97,85 +117,96 @@ export async function autoDispatchOverdueReporters() {
   }
   const currentWeek = state?.week || 1;
   const seasonType = state?.season_type || 'regular';
-  if (seasonType !== 'regular' || currentWeek > 18) {
-    return { skipped: true, reason: `Season concluded (${seasonType}, Week ${currentWeek})` };
+  const isSeasonRecap = currentWeek >= 18 || seasonType !== 'regular';
+  const targetWeek = isSeasonRecap ? 18 : currentWeek;
+
+  if (isSeasonRecap) {
+    const progress = await getSeasonRecapProgress(2026);
+    if (progress.allPublished) {
+      await checkAndTriggerSeasonEndShutdown(2026);
+      return { skipped: true, offseasonShutdown: true, reason: 'All 4 Season Recaps published — Newsroom shut down for offseason.' };
+    }
   }
+
   const results = {};
+
+  // Helper to check if a reporter is enabled and hasn't published for targetWeek
+  const shouldAutoRun = async (reporterId) => {
+    const sched = await getReporterScheduleById(reporterId);
+    if (sched && sched.enabled === false) return { run: false, reason: 'Schedule paused' };
+    const { data: existing } = await supabase
+      .from('newsroom_articles')
+      .select('id')
+      .eq('author_id', reporterId)
+      .eq('season', 2026)
+      .eq('week_number', targetWeek)
+      .maybeSingle();
+    if (existing) return { run: false, reason: `Already published for Week ${targetWeek}` };
+    return { run: true };
+  };
 
   // 1. Marty Sullivan: Tuesday >= 12:00 PM PT
   const isMartyDue = (day === 'Tuesday' && hour >= 12) || ['Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].includes(day);
   if (isMartyDue) {
-    const { data: martyArticle } = await supabase
-      .from('newsroom_articles')
-      .select('id, created_at')
-      .eq('author_id', 'marty_sullivan')
-      .gte('created_at', new Date(Date.now() - 6 * 24 * 60 * 60 * 1000).toISOString())
-      .limit(1);
-
-    if (!martyArticle || martyArticle.length === 0) {
+    const check = await shouldAutoRun('marty_sullivan');
+    if (check.run) {
       console.log('[autoDispatch] Marty Sullivan is overdue. Generating recap...');
       try {
-        results.marty = await generateMartyRecap({ dryRun: false });
+        results.marty = await generateMartyRecap({ dryRun: false, seasonRecap: isSeasonRecap });
       } catch (err) {
         results.marty = { error: err.message };
       }
     } else {
-      results.marty = { skipped: true, message: 'Already published within the last 6 days' };
+      results.marty = { skipped: true, message: check.reason };
     }
   }
 
   // 2. Marcus Vance: Tuesday >= 2:00 PM (14:00) PT
-  const marcusResult = await selfHealMarcusPowerRankings(currentWeek);
-  results.marcus = marcusResult;
+  results.marcus = await selfHealMarcusPowerRankings(targetWeek);
 
-  // 3. Chloe Carmichael: Wednesday >= 12:00 PM PT (Weeks 1-17 only)
-  const isChloeDue = currentWeek <= 17 && ((day === 'Wednesday' && hour >= 12) || ['Thursday', 'Friday', 'Saturday', 'Sunday'].includes(day));
+  // 3. Chloe Carmichael: Wednesday >= 12:00 PM PT (including Week 18 Season Recap!)
+  const isChloeDue = (day === 'Wednesday' && hour >= 12) || ['Thursday', 'Friday', 'Saturday', 'Sunday'].includes(day);
   if (isChloeDue) {
-    const { data: chloeArticle } = await supabase
-      .from('newsroom_articles')
-      .select('id, created_at')
-      .eq('author_id', 'chloe_carmichael')
-      .gte('created_at', new Date(Date.now() - 6 * 24 * 60 * 60 * 1000).toISOString())
-      .limit(1);
-
-    if (!chloeArticle || chloeArticle.length === 0) {
-      console.log('[autoDispatch] Chloe Carmichael is overdue. Generating spin room...');
+    const check = await shouldAutoRun('chloe_carmichael');
+    if (check.run) {
+      console.log('[autoDispatch] Chloe Carmichael is overdue. Generating column...');
       try {
-        results.chloe = await generateChloeTransactions({ dryRun: false });
+        results.chloe = await generateChloeTransactions({ dryRun: false, seasonRecap: isSeasonRecap });
       } catch (err) {
         results.chloe = { error: err.message };
       }
     } else {
-      results.chloe = { skipped: true, message: 'Already published within the last 6 days' };
+      results.chloe = { skipped: true, message: check.reason };
     }
   }
 
-  // 4. Buck Callahan: Thursday >= 12:00 PM PT (Weeks 1-17 only)
-  const isBuckDue = currentWeek <= 17 && ((day === 'Thursday' && hour >= 12) || ['Friday', 'Saturday', 'Sunday'].includes(day));
+  // 4. Buck Callahan: Thursday >= 12:00 PM PT (including Week 18 Season Recap!)
+  const isBuckDue = (day === 'Thursday' && hour >= 12) || ['Friday', 'Saturday', 'Sunday'].includes(day);
   if (isBuckDue) {
-    const { data: buckArticle } = await supabase
-      .from('newsroom_articles')
-      .select('id, created_at')
-      .eq('author_id', 'buck_callahan')
-      .gte('created_at', new Date(Date.now() - 6 * 24 * 60 * 60 * 1000).toISOString())
-      .limit(1);
-
-    if (!buckArticle || buckArticle.length === 0) {
-      console.log('[autoDispatch] Buck Callahan is overdue. Generating look-ahead...');
+    const check = await shouldAutoRun('buck_callahan');
+    if (check.run) {
+      console.log('[autoDispatch] Buck Callahan is overdue. Generating column...');
       try {
-        results.buck = await generateBuckPreview({ dryRun: false });
+        results.buck = await generateBuckPreview({ dryRun: false, seasonRecap: isSeasonRecap });
       } catch (err) {
         results.buck = { error: err.message };
       }
     } else {
-      results.buck = { skipped: true, message: 'Already published within the last 6 days' };
+      results.buck = { skipped: true, message: check.reason };
     }
+  }
+
+  let shutdownStatus = null;
+  if (isSeasonRecap) {
+    shutdownStatus = await checkAndTriggerSeasonEndShutdown(2026).catch(() => null);
   }
 
   return {
     day,
     hour,
-    currentWeek,
+    currentWeek: targetWeek,
+    seasonRecap: isSeasonRecap,
+    shutdownStatus,
     results,
   };
 }

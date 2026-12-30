@@ -13,6 +13,9 @@ export default function AdminSchedulePage() {
   const [dispatchingId, setDispatchingId] = useState(null);
   const [dispatchResult, setDispatchResult] = useState(null);
   const [currentTimePt, setCurrentTimePt] = useState('');
+  const [offseasonShutdown, setOffseasonShutdown] = useState(false);
+  const [recapProgress, setRecapProgress] = useState(null);
+  const [bulkActionLoading, setBulkActionLoading] = useState(false);
 
   // Live Pacific clock
   useEffect(() => {
@@ -41,6 +44,8 @@ export default function AdminSchedulePage() {
       const data = await res.json();
       if (res.ok && data.schedules) {
         setSchedules(data.schedules);
+        setOffseasonShutdown(Boolean(data.offseasonShutdown));
+        setRecapProgress(data.recapProgress || null);
       } else {
         setError(data.error || 'Failed to fetch schedules.');
       }
@@ -94,6 +99,34 @@ export default function AdminSchedulePage() {
       setError(err.message || 'Network error updating schedule.');
     } finally {
       setSavingId(null);
+    }
+  };
+
+  const handleBulkNewsroomPower = async (action) => {
+    const isRestart = action === 'restart_season';
+    const confirmMsg = isRestart
+      ? 'Restart the automated CRFFL Newsroom and re-enable all 4 staff columnists for the new season?'
+      : 'Shut down the automated CRFFL Newsroom for the offseason? All 4 scheduled reporters will be paused (Custom Articles remain available anytime).';
+    if (!window.confirm(confirmMsg)) return;
+
+    setBulkActionLoading(true);
+    setError('');
+    try {
+      const res = await fetch('/api/admin/schedules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        await fetchSchedules();
+      } else {
+        setError(data.error || 'Failed to update Newsroom power state.');
+      }
+    } catch (err) {
+      setError(err.message || 'Network error updating Newsroom power state.');
+    } finally {
+      setBulkActionLoading(false);
     }
   };
 
@@ -207,6 +240,91 @@ export default function AdminSchedulePage() {
             )}
           </div>
         )}
+
+        {/* 1.5 Newsroom Power Control & 2026 Season Recap Tracker */}
+        <div
+          className={`p-5 sm:p-6 rounded-2xl border shadow-xl space-y-4 ${
+            offseasonShutdown
+              ? 'bg-gradient-to-r from-slate-900 via-[#121824] to-amber-950/30 border-amber-500/40'
+              : 'bg-gradient-to-r from-[#121824] via-[#121824] to-emerald-950/20 border-emerald-500/30'
+          }`}
+        >
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`inline-block w-2.5 h-2.5 rounded-full ${
+                    offseasonShutdown ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'
+                  }`}
+                />
+                <span className="text-xs font-mono font-bold uppercase tracking-wider text-white">
+                  {offseasonShutdown
+                    ? 'OFFSEASON SHUTDOWN ACTIVE — AUTOMATED NEWSROOM PAUSED'
+                    : 'AUTOMATED NEWSROOM LIVE — AUTO-SHUTDOWN ARMED AFTER SEASON RECAPS'}
+                </span>
+              </div>
+              <p className="text-xs text-gray-300 leading-relaxed max-w-2xl">
+                {offseasonShutdown
+                  ? 'All 4 scheduled reporters are paused until you restart the Newsroom next season. You can still publish one-off Custom Articles anytime during the offseason.'
+                  : 'After Week 17 concludes, each of the 4 reporters will publish one final 2026 Season Recap during Week 18, and the Newsroom will automatically shut down until you restart it next year.'}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 flex-shrink-0">
+              {offseasonShutdown ? (
+                <button
+                  onClick={() => handleBulkNewsroomPower('restart_season')}
+                  disabled={bulkActionLoading}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-mono font-bold uppercase tracking-wider transition shadow disabled:opacity-50"
+                >
+                  {bulkActionLoading ? 'Updating...' : '▶ Restart Newsroom (Next Season)'}
+                </button>
+              ) : (
+                <button
+                  onClick={() => handleBulkNewsroomPower('shutdown_offseason')}
+                  disabled={bulkActionLoading}
+                  className="px-4 py-2 rounded-xl bg-amber-600/20 hover:bg-amber-600/35 text-amber-300 border border-amber-500/40 text-xs font-mono font-bold uppercase tracking-wider transition disabled:opacity-50"
+                >
+                  {bulkActionLoading ? 'Updating...' : '⏸ Shut Down for Offseason Now'}
+                </button>
+              )}
+              <Link
+                href="/admin/dispatch"
+                className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 text-xs font-mono font-bold uppercase tracking-wider transition"
+              >
+                ✍ Custom Offseason Article →
+              </Link>
+            </div>
+          </div>
+
+          {recapProgress && (
+            <div className="pt-3 border-t border-white/10 space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-mono">
+                <span className="text-[#d4af37] font-bold uppercase tracking-wider">
+                  2026 Season Recap Publication Checklist (Week 18 Finale)
+                </span>
+                <span className="text-gray-300">
+                  {recapProgress.completedCount}/{recapProgress.totalCount} Published
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {recapProgress.reporters.map((r) => (
+                  <div
+                    key={r.reporter_id}
+                    className={`px-3 py-2 rounded-lg border text-xs font-mono flex items-center justify-between ${
+                      r.published
+                        ? 'bg-emerald-950/30 border-emerald-700/50 text-emerald-300'
+                        : 'bg-black/30 border-gray-800 text-gray-400'
+                    }`}
+                  >
+                    <span className="truncate">{r.reporter_name}</span>
+                    <span className="font-bold ml-2">{r.published ? '✓' : '…'}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* 2. Visual Weekly Editorial Cadence Bar */}
         <div className="p-5 rounded-2xl bg-[#121824] border border-gray-800 shadow-xl space-y-3">

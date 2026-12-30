@@ -8,7 +8,7 @@ import { getSleeperPlayerMap, resolvePlayerName, enrichTransactionsWithPlayerNam
 import { getEffectiveReporterPrompt } from '../promptManager.js';
 import { getNewsroomPlayoffState } from '../playoffState.js';
 
-export async function generateChloeTransactions({ dryRun = false } = {}) {
+export async function generateChloeTransactions({ dryRun = false, seasonRecap = false } = {}) {
   const [overview, nflNews, pastArticles, rivalInfo, commissionerDispatches, playerMap, chloePromptInfo] = await Promise.all([
     getLeagueOverview(),
     getPffNews(4),
@@ -19,13 +19,18 @@ export async function generateChloeTransactions({ dryRun = false } = {}) {
     getEffectiveReporterPrompt('chloe_carmichael'),
   ]);
 
-  const currentWeek = overview.state.week || 1;
+  const rawWeek = overview.state.week || 1;
+  const seasonType = overview.state.season_type || 'regular';
+  const isSeasonRecap = Boolean(seasonRecap || rawWeek >= 18 || seasonType !== 'regular');
+  const currentWeek = isSeasonRecap ? 18 : rawWeek;
   const playoffState = currentWeek >= 15
     ? await getNewsroomPlayoffState(currentWeek, overview).catch(() => null)
     : null;
-  const playoffPromptBlock = playoffState?.isPlayoffs
-    ? `\nPLAYOFF MODE INSIDER BRIEFING (ACTIVE — ${playoffState.roundInfo.name.toUpperCase()}):\n${playoffState.promptSummary}\n- SHIFT INTO FULL POSTSEASON INSIDER MODE! Analyze every waiver add, FAAB bid, and roster drop through the lens of postseason stakes:\n  * Division Winners on a Week 15 Bye are stashing Week 16 defenses, handcuffs, and injury insurance.\n  * Quarterfinal / Semifinal / Championship teams are making desperate win-or-go-home upgrades.\n  * Toilet Bowl managers are hunting pure upside to rack up 3-week cumulative points (Weeks 15–17) for the $10 Toilet Bowl title — remember Sleeper H2H pairings do NOT matter in the Toilet Bowl!\n`
-    : '';
+  const playoffPromptBlock = isSeasonRecap && playoffState?.isPlayoffs
+    ? `\n2026 SEASON RECAP EDITION — THE SPIN ROOM YEAR-IN-REVIEW (SEASON VI COMPLETE!):\n${playoffState.promptSummary}\n- THIS IS YOUR SPECIAL 2026 SEASON RECAP COLUMN before the CRFFL Times-Herald closes its doors for the offseason!\n- Shift from a single-week waiver column into a sweeping 2026 Front-Office, Waiver Wire & FAAB Year-in-Review.\n- Hand out Chloe's signature Season VI Spin Room Awards using the full-season transaction ledger below: Best Waiver Steal of the Year, Boldest FAAB Splurge, Most Active Front Office, and Best Playoff/Championship Roster Move.\n- Salute the 2026 CRFFL Champion and the 3-Week Cumulative Toilet Bowl Champion ($10 prize), thank the 10 managers for a thrilling season of midnight wire drama, and sign off for the offseason! Do NOT look ahead to a Week 18 fantasy matchup — the CRFFL season has officially concluded!\n`
+    : playoffState?.isPlayoffs
+      ? `\nPLAYOFF MODE INSIDER BRIEFING (ACTIVE — ${playoffState.roundInfo.name.toUpperCase()}):\n${playoffState.promptSummary}\n- SHIFT INTO FULL POSTSEASON INSIDER MODE! Analyze every waiver add, FAAB bid, and roster drop through the lens of postseason stakes:\n  * Division Winners on a Week 15 Bye are stashing Week 16 defenses, handcuffs, and injury insurance.\n  * Quarterfinal / Semifinal / Championship teams are making desperate win-or-go-home upgrades.\n  * Toilet Bowl managers are hunting pure upside to rack up 3-week cumulative points (Weeks 15–17) for the $10 Toilet Bowl title — remember Sleeper H2H pairings do NOT matter in the Toilet Bowl!\n`
+      : '';
 
   // Enrich rosters with named starters
   const namedRosters = {};
@@ -36,9 +41,9 @@ export async function generateChloeTransactions({ dryRun = false } = {}) {
     };
   }
 
-  // 1. Fetch transactions across all rounds up to current week to ensure zero blind spots
+  // 1. Fetch transactions across all rounds up to current week (capped at 17 for season recap)
   let allRawTx = [];
-  const rounds = Array.from({ length: Math.max(1, currentWeek) }, (_, i) => i + 1);
+  const rounds = Array.from({ length: Math.min(17, Math.max(1, currentWeek)) }, (_, i) => i + 1);
   const txResults = await Promise.allSettled(rounds.map((r) => getLeagueTransactions(r)));
   for (const res of txResults) {
     if (res.status === 'fulfilled' && Array.isArray(res.value)) {
@@ -77,22 +82,54 @@ export async function generateChloeTransactions({ dryRun = false } = {}) {
   );
   const cutoffTime = priorArticle ? new Date(priorArticle.created_at).getTime() : now - 7 * 24 * 60 * 60 * 1000;
 
-  // Group into moves since last column vs earlier archive
+  // Group into moves since last column vs earlier archive (or full-season summary for Season Recap)
   const movesSinceLastColumn = transactions.filter((t) => (t.timestamp || 0) >= cutoffTime);
-  const earlierMoves = transactions.filter((t) => (t.timestamp || 0) < cutoffTime).slice(0, 15);
+  const earlierMoves = transactions.filter((t) => (t.timestamp || 0) < cutoffTime).slice(0, isSeasonRecap ? 40 : 15);
 
-  const formattedSinceLastColumn = movesSinceLastColumn.length > 0
-    ? movesSinceLastColumn.map((t) => `• ${t.summary}`).join('\n')
-    : '• No transactions recorded since previous column.';
+  let seasonTxSummaryBlock = '';
+  if (isSeasonRecap) {
+    const managerMoveCounts = {};
+    const managerFaabSpent = {};
+    const topFaabMoves = [];
+    for (const tx of dedupedTx) {
+      if (tx.status && tx.status !== 'complete') continue;
+      const rids = tx.roster_ids || [];
+      const rid = rids[0];
+      const rInfo = rid ? overview.rosters[rid] : null;
+      const label = rInfo ? `${rInfo.managerName} (${rInfo.teamName})` : `Roster ${rid}`;
+      managerMoveCounts[label] = (managerMoveCounts[label] || 0) + 1;
+      const bid = Number(tx.settings?.waiver_bid || 0);
+      if (bid > 0) {
+        managerFaabSpent[label] = (managerFaabSpent[label] || 0) + bid;
+        const addedNames = Object.keys(tx.adds || {}).map((pid) => resolvePlayerName(pid, playerMap)).join(', ');
+        topFaabMoves.push({ label, bid, addedNames, type: tx.type });
+      }
+    }
+    topFaabMoves.sort((a, b) => b.bid - a.bid);
+    const activityLines = Object.entries(managerMoveCounts)
+      .sort((a, b) => b[1] - a[1])
+      .map(([mgr, cnt]) => `• ${mgr}: ${cnt} completed moves ($${managerFaabSpent[mgr] || 0} FAAB spent)`)
+      .join('\n');
+    const bigBidsLines = topFaabMoves.slice(0, 10)
+      .map((m) => `• $${m.bid} FAAB — ${m.label} acquired ${m.addedNames || 'player'}`)
+      .join('\n');
+    seasonTxSummaryBlock = `\nFULL-SEASON 2026 FRONT OFFICE & FAAB AUDIT (${dedupedTx.length} TOTAL TRANSACTIONS):\nManager Activity Leaderboard:\n${activityLines || '• No completed moves recorded.'}\n\nTop FAAB Bids of the 2026 Season:\n${bigBidsLines || '• No FAAB bids recorded.'}\n`;
+  }
+
+  const formattedSinceLastColumn = (isSeasonRecap ? seasonTxSummaryBlock + '\nChampionship Week Moves:\n' : '') + (
+    movesSinceLastColumn.length > 0
+      ? movesSinceLastColumn.map((t) => `• ${t.summary}`).join('\n')
+      : '• No transactions recorded since previous column.'
+  );
 
   const formattedEarlierSection = earlierMoves.length > 0
     ? earlierMoves.map((t) => `• ${t.summary}`).join('\n')
     : '• No earlier transactions recorded.';
 
-  // Fetch current matchups (for background context only)
+  // Fetch Week 17 matchups for Season Recap or currentWeek matchups otherwise
   let matchups = [];
   try {
-    const rawM = await getLeagueMatchups(currentWeek);
+    const rawM = await getLeagueMatchups(isSeasonRecap ? 17 : currentWeek);
     matchups = enrichMatchupsWithPlayerNames(rawM, playerMap, overview.rosters);
   } catch {}
 

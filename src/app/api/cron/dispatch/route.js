@@ -3,7 +3,12 @@ import { generateMartyRecap } from '@/lib/reporters/martySullivan';
 import { generateChloeTransactions } from '@/lib/reporters/chloeCarmichael';
 import { generateMarcusPowerRankings } from '@/lib/reporters/marcusVance';
 import { generateBuckPreview } from '@/lib/reporters/buckCallahan';
-import { getReporterScheduleById, normalizeReporterId } from '@/lib/reporterSchedules';
+import {
+  getReporterScheduleById,
+  normalizeReporterId,
+  checkAndTriggerSeasonEndShutdown,
+  getSeasonRecapProgress,
+} from '@/lib/reporterSchedules';
 import { verifyAdminSession } from '@/lib/adminAuth';
 import { supabase } from '@/lib/supabase';
 import { getNflState } from '@/lib/sleeper';
@@ -72,13 +77,13 @@ async function handleDispatch(request) {
     const isEnabled = schedule ? schedule.enabled : true;
 
     if (!isEnabled && !force) {
-      return NextResponse.json(
-        {
-          error: `Publication schedule paused: ${schedule?.reporter_name || reporter} is currently paused in the Commissioner Portal. Use force=true to bypass.`,
-          reporter,
-        },
-        { status: 400 }
-      );
+      return NextResponse.json({
+        success: true,
+        skipped: true,
+        offseasonShutdown: true,
+        message: `Publication schedule paused: ${schedule?.reporter_name || reporter} is currently paused in the Commissioner Portal (Offseason Shutdown / Manual Pause). Use force=true or restart the Newsroom in /admin/schedule.`,
+        reporter: normId,
+      });
     }
 
     // Schedule Guard: Check day of the week in Pacific Time (Portland, Oregon)
@@ -97,36 +102,36 @@ async function handleDispatch(request) {
       );
     }
 
-    // Idempotency & Season-End Cutoff Check
-    if (!force) {
-      let currentWeek = 1;
-      let seasonType = 'regular';
-      try {
-        const nflState = await getNflState();
-        currentWeek = nflState?.week || 1;
-        seasonType = nflState?.season_type || 'regular';
-      } catch (err) {
-        console.warn('Could not fetch NFL state for dispatch idempotency check:', err.message);
-      }
+    // Idempotency & Season-End Recap / Shutdown Check
+    let currentWeek = 1;
+    let seasonType = 'regular';
+    try {
+      const nflState = await getNflState();
+      currentWeek = nflState?.week || 1;
+      seasonType = nflState?.season_type || 'regular';
+    } catch (err) {
+      console.warn('Could not fetch NFL state for dispatch idempotency check:', err.message);
+    }
 
-      // Offseason / Post-Championship Guard:
-      // CRFFL season runs Weeks 1-17. In Week 18 (Tuesday after Championship), allow Marty's Season Finale Recap
-      // and Marcus's Final Power Rankings, but skip Buck's Look-Ahead Preview and Chloe's Waiver Wire.
-      if (seasonType !== 'regular' || currentWeek > 18) {
-        return NextResponse.json({
-          success: true,
-          skipped: true,
-          message: `CRFFL 2026 season has concluded (${seasonType}, Week ${currentWeek}). Dispatch paused until next season.`,
-          reporter: normId,
-        });
-      }
-      if (currentWeek === 18 && (normId === 'buck_callahan' || normId === 'chloe_carmichael')) {
-        return NextResponse.json({
-          success: true,
-          skipped: true,
-          message: `CRFFL Championship concluded in Week 17 — skipping ${normId} preview/waiver dispatch in Week 18.`,
-          reporter: normId,
-        });
+    const isSeasonRecapWindow = currentWeek >= 18 || seasonType !== 'regular';
+    const targetWeekNumber = isSeasonRecapWindow ? 18 : currentWeek;
+
+    if (!force) {
+      // If we are past Week 17 (Week 18 Season Recap week or postseason rollover):
+      // Allow EACH of the 4 reporters to publish ONE final 2026 Season Recap (week_number = 18).
+      // Once all 4 have published, automatically shut down the Newsroom until restarted next season!
+      if (isSeasonRecapWindow) {
+        const recapProgress = await getSeasonRecapProgress(2026);
+        if (recapProgress.allPublished) {
+          await checkAndTriggerSeasonEndShutdown(2026);
+          return NextResponse.json({
+            success: true,
+            skipped: true,
+            offseasonShutdown: true,
+            message: `All 4 2026 Season Recap articles have been published. Newsroom is shut down for the offseason until restarted by the Commissioner.`,
+            reporter: normId,
+          });
+        }
       }
 
       // Check if Marcus has already published power rankings for this week
@@ -134,14 +139,15 @@ async function handleDispatch(request) {
         const { data: existingRanking } = await supabase
           .from('power_rankings')
           .select('id, created_at')
-          .eq('week_number', currentWeek)
+          .eq('season', 2026)
+          .eq('week_number', targetWeekNumber)
           .maybeSingle();
 
         if (existingRanking) {
           return NextResponse.json({
             success: true,
             skipped: true,
-            message: `Power Rankings for Week ${currentWeek} have already been published. Execution skipped to prevent duplicate release. Use force=true to override.`,
+            message: `Power Rankings for Week ${targetWeekNumber} have already been published. Execution skipped to prevent duplicate release. Use force=true to override.`,
             reporter: normId,
             publishedAt: existingRanking.created_at,
           });
@@ -152,14 +158,15 @@ async function handleDispatch(request) {
           .from('newsroom_articles')
           .select('id, title, created_at')
           .eq('author_id', normId)
-          .eq('week_number', currentWeek)
+          .eq('season', 2026)
+          .eq('week_number', targetWeekNumber)
           .maybeSingle();
 
         if (existingArticle) {
           return NextResponse.json({
             success: true,
             skipped: true,
-            message: `${schedule?.reporter_name || reporter} has already published for Week ${currentWeek} ("${existingArticle.title}"). Execution skipped to prevent duplicate release. Use force=true to override.`,
+            message: `${schedule?.reporter_name || reporter} has already published for Week ${targetWeekNumber} ("${existingArticle.title}"). Execution skipped to prevent duplicate release. Use force=true to override.`,
             reporter: normId,
             publishedAt: existingArticle.created_at,
           });
@@ -170,20 +177,35 @@ async function handleDispatch(request) {
     let result;
     switch (normId) {
       case 'marty_sullivan':
-        result = await generateMartyRecap({ dryRun: false });
+        result = await generateMartyRecap({ dryRun: false, seasonRecap: isSeasonRecapWindow });
         break;
       case 'chloe_carmichael':
-        result = await generateChloeTransactions({ dryRun: false });
+        result = await generateChloeTransactions({ dryRun: false, seasonRecap: isSeasonRecapWindow });
         break;
       case 'marcus_vance':
-        result = await generateMarcusPowerRankings({ dryRun: false });
+        result = await generateMarcusPowerRankings({ dryRun: false, seasonRecap: isSeasonRecapWindow });
         break;
       case 'buck_callahan':
-        result = await generateBuckPreview({ dryRun: false });
+        result = await generateBuckPreview({ dryRun: false, seasonRecap: isSeasonRecapWindow });
         break;
     }
 
-    return NextResponse.json({ success: true, reporter: normId, result });
+    // After any Season Recap dispatch, automatically shut down the Newsroom once all 4 recaps are live!
+    let shutdownStatus = null;
+    if (isSeasonRecapWindow) {
+      shutdownStatus = await checkAndTriggerSeasonEndShutdown(2026).catch((err) => {
+        console.warn('Season-end shutdown check error:', err.message);
+        return null;
+      });
+    }
+
+    return NextResponse.json({
+      success: true,
+      reporter: normId,
+      seasonRecap: isSeasonRecapWindow,
+      shutdownStatus,
+      result,
+    });
   } catch (err) {
     console.error('Error executing newsroom cron dispatch:', err);
     return NextResponse.json({ error: err.message, stack: err.stack }, { status: 500 });

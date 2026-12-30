@@ -11,7 +11,7 @@ import { getEffectiveReporterPrompt } from '../promptManager.js';
 import { getNewsroomPlayoffState } from '../playoffState.js';
 import { adjudicateWeekContest } from '../contestAdjudicator.js';
 
-export async function generateMartyRecap({ dryRun = false } = {}) {
+export async function generateMartyRecap({ dryRun = false, seasonRecap = false } = {}) {
   const [overview, nflNews, pastArticles, rivalInfo, commissionerDispatches, playerMap, martyPromptInfo] = await Promise.all([
     getLeagueOverview(),
     getPffNews(3),
@@ -23,12 +23,15 @@ export async function generateMartyRecap({ dryRun = false } = {}) {
   ]);
 
   const stateWeek = overview.state.week || 1;
-  const currentWeekRaw = await getLeagueMatchups(stateWeek);
+  const seasonType = overview.state.season_type || 'regular';
+  const isSeasonRecap = Boolean(seasonRecap || stateWeek >= 18 || seasonType !== 'regular');
+  const currentWeekRaw = isSeasonRecap ? await getLeagueMatchups(17) : await getLeagueMatchups(stateWeek);
   const currentWeekPoints = (currentWeekRaw || []).reduce((sum, m) => sum + (m.points || 0), 0);
 
-  // If the current Sleeper state week already has points scored, that is the week that just completed.
-  // If current state week has 0 points, then the completed week is stateWeek - 1.
-  const weekToRecap = currentWeekPoints > 0 ? stateWeek : Math.max(1, stateWeek - 1);
+  // If Season Recap mode (after Week 17), always recap Week 17 Championship Finale!
+  const weekToRecap = isSeasonRecap
+    ? 17
+    : (currentWeekPoints > 0 ? stateWeek : Math.max(1, stateWeek - 1));
   const upcomingWeek = weekToRecap + 1;
 
   // Enrich rosters with named starters
@@ -72,7 +75,7 @@ export async function generateMartyRecap({ dryRun = false } = {}) {
         })
       : Promise.resolve(null),
     weekToRecap >= 14
-      ? getNewsroomPlayoffState(isPostseasonRecap ? weekToRecap : 15, overview).catch(() => null)
+      ? getNewsroomPlayoffState(isSeasonRecap ? 18 : (isPostseasonRecap ? weekToRecap : 15), overview).catch(() => null)
       : Promise.resolve(null),
   ]);
 
@@ -117,9 +120,11 @@ export async function generateMartyRecap({ dryRun = false } = {}) {
 - Upcoming Week ${upcomingWeek} Status: ${upcomingContestLine}
   `.trim();
 
-  const playoffPromptBlock = playoffState?.isPlayoffs
-    ? `\n### PLAYOFF MODE BRIEFING (${isFinalRegularSeasonRecap ? 'REGULAR SEASON FINALE -> PLAYOFFS BEGIN WEEK 15!' : `RECAP OF WEEK ${weekToRecap} — ${playoffState.roundInfo.name.toUpperCase()}`})\n${playoffState.promptSummary}\n- ${isFinalRegularSeasonRecap ? 'Celebrate the end of the 14-week regular season, preview the locked Week 15 Playoff Quarterfinals & First-Round Byes, and introduce the 3-week cumulative Toilet Bowl starting in Week 15!' : 'Recap the official Playoff Bracket advances/eliminations, call out the Toilet Bowl 3-week cumulative standings (remembering that Week 15 Quarterfinal losers drop down WITH their Week 15 losing scores, and Sleeper Toilet Bowl H2H matchups DO NOT MATTER!), and do NOT invent a non-existent weekly $10 challenge.'}\n`
-    : '';
+  const playoffPromptBlock = isSeasonRecap && playoffState?.isPlayoffs
+    ? `\n### 2026 SEASON FINALE & OFFICIAL SEASON RECAP EDITION (SEASON VI COMPLETE!)\n${playoffState.promptSummary}\n- THIS IS YOUR SPECIAL 2026 SEASON RECAP & CHAMPIONSHIP FINALE COLUMN — the curtain call for Season VI before the CRFFL Times-Herald enters its offseason hiatus!\n- Crown the official 2026 CRFFL Champion with Pulitzer-grade deadpan reverence, honor the Runner-Up's valiant run, and report the 3rd Place finish.\n- Officially crown the 3-Week Cumulative Toilet Bowl Champion ($10 prize across Weeks 15, 16, and 17 — reminding everyone that Sleeper Toilet Bowl H2H pairings never mattered and celebrating/roasting the 3-week point grind).\n- Deliver Marty's full-season retrospective: the defining fantasy moments of 2026, your final Week 17 Bench Blunder Audit, salutes to all 10 managers for a memorable Season VI, and a warm old-school sign-off until the league reconvenes next fall! Do NOT promise a Week 18 game or next week's contest — the season is officially in the books!\n`
+    : playoffState?.isPlayoffs
+      ? `\n### PLAYOFF MODE BRIEFING (${isFinalRegularSeasonRecap ? 'REGULAR SEASON FINALE -> PLAYOFFS BEGIN WEEK 15!' : `RECAP OF WEEK ${weekToRecap} — ${playoffState.roundInfo.name.toUpperCase()}`})\n${playoffState.promptSummary}\n- ${isFinalRegularSeasonRecap ? 'Celebrate the end of the 14-week regular season, preview the locked Week 15 Playoff Quarterfinals & First-Round Byes, and introduce the 3-week cumulative Toilet Bowl starting in Week 15!' : 'Recap the official Playoff Bracket advances/eliminations, call out the Toilet Bowl 3-week cumulative standings (remembering that Week 15 Quarterfinal losers drop down WITH their Week 15 losing scores, and Sleeper Toilet Bowl H2H matchups DO NOT MATTER!), and do NOT invent a non-existent weekly $10 challenge.'}\n`
+      : '';
 
   const newsSummary = nflNews.map((n) => `• ${n.title}: ${n.description}`).join('\n') || 'NFL week wrapped up with plenty of roster shakeups and tough coaching choices.';
 
@@ -267,7 +272,7 @@ ${recordAudit.formattedReport}
   }
 
   // Save to Supabase (only for published live runs)
-  const targetWeek = isPreSeason ? 0 : weekToRecap;
+  const targetWeek = isPreSeason ? 0 : (isSeasonRecap ? 18 : weekToRecap);
   const { data: existingArticle } = await supabase
     .from('newsroom_articles')
     .select('id')

@@ -3,6 +3,7 @@ import { getNflState } from '@/lib/sleeper';
 import { supabase } from '@/lib/supabase';
 import { sendCommissionerBaselineReminder } from '@/lib/notifications';
 import { verifyAdminSession } from '@/lib/adminAuth';
+import { getReporterScheduleById } from '@/lib/reporterSchedules';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -24,16 +25,28 @@ async function handleReminder(request) {
   }
 
   let week;
+  let seasonType = 'regular';
   if (requestedWeek) {
     week = Number(requestedWeek);
   } else {
     const state = await getNflState();
     week = state.week || 1;
+    seasonType = state.season_type || 'regular';
   }
 
   const force = searchParams.get('force') === 'true';
 
   if (!force) {
+    // 0. Skip during Offseason / after Week 17 or when Marcus Vance is paused
+    const marcusSched = await getReporterScheduleById('marcus_vance');
+    if (seasonType !== 'regular' || week >= 18 || (marcusSched && marcusSched.enabled === false)) {
+      return NextResponse.json({
+        success: true,
+        skipped: true,
+        reason: `Offseason / Newsroom paused (week ${week}, ${seasonType}). Commissioner baseline reminders disabled until next season.`,
+        week,
+      });
+    }
     // 1. Check if Commissioner has already submitted rankings for this week
     const { data: submission } = await supabase
       .from('rankings_submissions')

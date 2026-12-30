@@ -32,6 +32,7 @@ function calculateAlgorithmicBaseline(rosters, isPreseason = false, playoffState
       winPct: isPreseason ? 0 : winPct,
       pointsFor: isPreseason ? 0 : (r.pointsFor || 0),
       playoffTier,
+      finalFinish: pStatus?.finalFinish || 99,
       tbTotal: pStatus?.cumulativeTotal || 0,
     };
   });
@@ -42,6 +43,14 @@ function calculateAlgorithmicBaseline(rosters, isPreseason = false, playoffState
       if (a.username === 'XWINGBLUE') return -1;
       if (b.username === 'XWINGBLUE') return 1;
       return (a.teamName || '').localeCompare(b.teamName || '');
+    });
+  } else if (playoffState?.isSeasonComplete) {
+    // Official Final Season Order: #1 Champion, #2 Runner-Up, #3 3rd Place, #4 4th Place, #5-#10 Toilet Bowl finish
+    list.sort((a, b) => {
+      if (a.finalFinish !== b.finalFinish) return a.finalFinish - b.finalFinish;
+      if (b.tbTotal !== a.tbTotal) return b.tbTotal - a.tbTotal;
+      if (b.winPct !== a.winPct) return b.winPct - a.winPct;
+      return b.pointsFor - a.pointsFor;
     });
   } else if (playoffState?.isPlayoffs) {
     // Playoff Mode: Active Championship Bracket teams above eliminated Toilet Bowl teams
@@ -67,7 +76,7 @@ function calculateAlgorithmicBaseline(rosters, isPreseason = false, playoffState
   }));
 }
 
-export async function generateMarcusPowerRankings({ dryRun = false, forcePreseason = false } = {}) {
+export async function generateMarcusPowerRankings({ dryRun = false, forcePreseason = false, seasonRecap = false } = {}) {
   const [overview, pastArticles, rivalInfo, commissionerDispatches, playerMap, marcusPromptInfo] = await Promise.all([
     getLeagueOverview(),
     getAuthorMemory('marcus_vance'),
@@ -77,9 +86,12 @@ export async function generateMarcusPowerRankings({ dryRun = false, forcePreseas
     getEffectiveReporterPrompt('marcus_vance'),
   ]);
 
-  const currentWeek = overview.state.week || 1;
-  const previousWeek = Math.max(1, currentWeek - 1);
-  const isPreseasonOrWeekOne = currentWeek === 1 || forcePreseason;
+  const rawWeek = overview.state.week || 1;
+  const seasonType = overview.state.season_type || 'regular';
+  const isSeasonRecap = Boolean(!forcePreseason && (seasonRecap || rawWeek >= 18 || seasonType !== 'regular'));
+  const currentWeek = isSeasonRecap ? 18 : rawWeek;
+  const previousWeek = isSeasonRecap ? 17 : Math.max(1, currentWeek - 1);
+  const isPreseasonOrWeekOne = !isSeasonRecap && (currentWeek === 1 || forcePreseason);
   const playoffState = currentWeek >= 15
     ? await getNewsroomPlayoffState(currentWeek, overview).catch(() => null)
     : null;
@@ -285,7 +297,15 @@ ${isPreseasonOrWeekOne ? `SEASON PHASE: PRE-SEASON / OPENING BASELINE FOR WEEK 1
 - Base your entire analytical model on: pre-season draft equity, projected Expected Fantasy Points (xFP), structural lineup depth, and player opportunity shares.
 - Mention star starters and key assets by their real human names from the named roster data (e.g. Christian McCaffrey, Brock Purdy, Drake Maye, Jaxon Smith-Njigba).
 - ABSOLUTE PROHIBITION: NEVER refer to players as "player ####" or numeric IDs. Always use their actual names.
-- Every single team MUST have trend "▬" (this is the initial opening baseline, so no prior movement exists).` : isPlayoffs ? `SEASON PHASE: PLAYOFF MODE — ${playoffState.roundInfo.name.toUpperCase()} (WEEK ${currentWeek}).
+- Every single team MUST have trend "▬" (this is the initial opening baseline, so no prior movement exists).` : isSeasonRecap && isPlayoffs ? `SEASON PHASE: 2026 SEASON RECAP & FINAL YEAR-END POWER RANKINGS (SEASON VI COMPLETE!).
+${playoffState.promptSummary}
+
+FINAL SEASON RECAP DIRECTIVE (SPECIAL OFFSEASON FINALE):
+- The 2026 CRFFL season has officially CONCLUDED following Week 17 Championship Week! This is your FINAL column and Year-End Power Rankings before the Times-Herald enters its offseason hiatus.
+- Your intro_blurb MUST serve as Dr. Marcus Vance's sweeping 2026 Season Recap & Analytical Post-Mortem: celebrate the 2026 CRFFL Champion's mathematical blueprint, evaluate the Championship game result, honor the 3-Week Cumulative Toilet Bowl Champion ($10 prize), reflect on the biggest statistical storylines of Season VI (variance, Superflex leverage, schedule luck vs. roster equity), and deliver a dignified academic farewell until next fall!
+- Each team's individual blurb MUST serve as a final 2026 Season Report Card summarizing their full season arc, final finish, and offseason outlook. Respect the final championship/playoff/Toilet Bowl finish order in the baseline!
+
+COMPLETED CHAMPIONSHIP WEEK MATCHUPS (Week 17):\n${JSON.stringify(previousMatchups, null, 2)}` : isPlayoffs ? `SEASON PHASE: PLAYOFF MODE — ${playoffState.roundInfo.name.toUpperCase()} (WEEK ${currentWeek}).
 ${playoffState.promptSummary}
 
 PLAYOFF POWER RANKINGS DIRECTIVE:
@@ -448,9 +468,11 @@ Apply your secret directive to Rebel Scum.`;
       .eq('week_number', currentWeek)
       .maybeSingle();
 
-    const rankingTitle = isPlayoffs
-      ? `Week ${currentWeek} Playoff Power Rankings (${playoffState.roundInfo.shortName})`
-      : `Week ${currentWeek} Power Rankings`;
+    const rankingTitle = isSeasonRecap
+      ? `2026 Season Recap: Final Power Rankings`
+      : isPlayoffs
+        ? `Week ${currentWeek} Playoff Power Rankings (${playoffState.roundInfo.shortName})`
+        : `Week ${currentWeek} Power Rankings`;
 
     if (existingArticle) {
       await supabase
